@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """wgdash con dati finti, senza WireGuard e senza toccare il sistema / wgdash with made-up data, no WireGuard, nothing touched on the system.
 
-    python3 packaging/demo/demo.py [PORTA/PORT]        poi / then  http://127.0.0.1:8099   admin / password-di-prova-123
+    python3 demo/demo.py [PORTA/PORT]        poi / then  http://127.0.0.1:8099   admin / password-di-prova-123
 
 Serve il comando `wg` (pacchetto wireguard-tools) per generare le chiavi / needs the `wg` command (wireguard-tools) to generate keys."""
-import importlib.machinery, importlib.util, json, math, os, random, signal, subprocess, sys, tempfile, time
-QUI = os.path.dirname(os.path.abspath(__file__)); SRC = os.path.abspath(os.path.join(QUI, "../../wgdash")); PORT = sys.argv[1] if len(sys.argv) > 1 else "8099"
+import json, math, os, random, signal, subprocess, sys, tempfile, time
+QUI = os.path.dirname(os.path.abspath(__file__)); SRC = os.path.abspath(os.path.join(QUI, "../wgdash")); PORT = sys.argv[1] if len(sys.argv) > 1 else "8099"
 T = tempfile.mkdtemp(prefix="wgdash-demo-"); J = lambda *a: os.path.join(T, *a); random.seed(7)
 for d in ("conf", "etc", "state"): os.mkdir(J(d))
 wg = lambda *a, inp=None: subprocess.run(["wg", *a], input=inp, capture_output=True, text=True, check=True).stdout.strip()
@@ -36,7 +36,7 @@ json.dump({"v": 2, "saved": now, "peers": hist, "ifaces": {}}, open(J("state", "
 cpu = lambda m: 11 + 7 * math.sin(m / 70) + random.uniform(-2, 2)
 json.dump({"v": 1, "min": [[now - m * 60, cpu(m), cpu(m) + 9, 27 + math.sin(m / 200), 22.5, 46 + 3 * math.sin(m / 150), 60] for m in range(1439, 0, -1)]}, open(J("state", "system.json"), "w"))
 os.environ.update(WGDASH_STATE=J("state"), WGDASH_CONF=J("conf", "wg0.conf"), WGDEMO_SRC=SRC, WGT_APP=os.path.join(QUI, "app_demo.py"))
-def avvia(): return subprocess.Popen([sys.executable, os.path.join(QUI, "../test/inst.py"), SRC, PORT, "1000", T], start_new_session=True)
+def avvia(): return subprocess.Popen([sys.executable, os.path.join(QUI, "../tests/inst.py"), SRC, PORT, "1000", T], start_new_session=True)
 rx, tx, t0 = [10**9] * len(DEV), [4 * 10**9] * len(DEV), time.time()
 def contatori():            # il traffico di adesso: lo legge il finto `wg` di inst.py
     s = time.time() - t0; d = {}

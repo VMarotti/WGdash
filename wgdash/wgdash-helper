@@ -29,20 +29,22 @@ ripristino automatico del backup se qualcosa fallisce, riga nel registro di audi
 Le chiavi private dei client non passano mai di qui: arriva solo la chiave pubblica.
 """
 import base64
+import binascii
 import collections
 import difflib
-import hashlib
-import shlex
-import binascii
 import grp
 import gzip
+import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -50,6 +52,7 @@ import threading
 import time
 import unicodedata
 import zlib
+from urllib.parse import urlsplit
 
 CONF = os.environ.get("WGDASH_CONF", "/etc/wireguard/wg0.conf")
 IFACE = os.environ.get("WGDASH_IFACE", "wg0")
@@ -68,8 +71,8 @@ VPN_DURATIONS = (3600, 10800, 43200, 86400, 259200, 604800, 1296000, 0)    # 0 =
 LOCK = threading.RLock()
 SETTINGS_FILE = os.environ.get("WGDASH_SETTINGS", "/etc/wgdash/settings.json")
 OFFSITE_FILE = os.environ.get("WGDASH_OFFSITE", "/etc/wgdash/offsite.json")
-READTOKEN_FILE = os.environ.get("WGDASH_READTOKEN", "/etc/wgdash/readtoken.json")     # 8.5.2: impronta del token di sola lettura
-CHECKMK_FILE = os.environ.get("WGDASH_CHECKMK", "/etc/wgdash/checkmk.json")           # 9.3: da dove si legge la temperatura del nodo (solo root)
+READTOKEN_FILE = os.environ.get("WGDASH_READTOKEN", "/etc/wgdash/readtoken.json")     # Impronta del token di sola lettura
+CHECKMK_FILE = os.environ.get("WGDASH_CHECKMK", "/etc/wgdash/checkmk.json")           # Da dove si legge la temperatura del nodo (solo root)
 OFFSITE_NOMOUNT = os.environ.get("WGDASH_OFFSITE_NOMOUNTCHECK") == "1"     # solo per i test: in produzione la cartella deve stare su un montaggio
 BACKUP_RE = re.compile(r"wg0\.conf\.\d{8}-\d{6}(\.\d+)?")
 NOTE_RE = re.compile(r"^[^\x00-\x1f\x7f]{0,120}$")
@@ -867,7 +870,7 @@ HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9]
 
 
 def sonda_url(value):
-    """9.1: indirizzo di sondanet per il collegamento dalla scheda di un dispositivo. Vuoto = nessun collegamento."""
+    """Indirizzo di sondanet per il collegamento dalla scheda di un dispositivo. Vuoto = nessun collegamento."""
     if not isinstance(value, str) or len(value) > 300 or has_hidden_chars(value):
         raise Fail("Indirizzo di sondanet non valido.")
     value = value.strip()
@@ -1828,7 +1831,6 @@ def op_user_delete(req):
 # Client LDAP minimale (solo standard library): bind semplice, ricerca, StartTLS. Le ricerche sono costruite come
 # strutture BER (mai come stringhe di filtro), quindi un nome utente non può alterare il filtro. TLS è obbligatorio
 # (ldaps:// oppure ldap:// con StartTLS), il certificato del server e il nome host sono sempre verificati.
-import ssl
 
 LDAP_FILE = os.environ.get("WGDASH_LDAP", "/etc/wgdash/ldap.json")
 LDAP_SECRET = os.environ.get("WGDASH_LDAP_SECRET", "/etc/wgdash/ldap.secret")    # password dell'account di ricerca (solo root, 0600)
@@ -2349,7 +2351,7 @@ def _clean_ca(pem):
     return text
 
 
-def _ldap_candidate(req, strict_enable):
+def _ldap_candidate(req):
     """Configurazione proposta = quella salvata + i campi della richiesta, validata. Restituisce (cfg, segreto, ca_pem, ca_nuova)."""
     cur = ldap_load()
     cfg = {k: cur.get(k, "") for k in ("uri", "base_dn", "user_attr", "bind_dn", "group_dn", "emergency_user")}
@@ -2390,7 +2392,7 @@ def _ldap_candidate(req, strict_enable):
 
 def op_ldap_test(req):
     """Prova la configurazione proposta senza salvarla: connessione + TLS, account di ricerca, gruppo e, se indicato, un utente."""
-    cfg, secret, ca_pem, _new = _ldap_candidate(req, False)
+    cfg, secret, ca_pem, _new = _ldap_candidate(req)
     if not _ldap_cfg_ready(cfg):
         raise Fail("Compila indirizzo, Base DN, account di ricerca e DN del gruppo.")
     if not secret:
@@ -2454,7 +2456,7 @@ def op_ldap_set(req):
     enabled = req.get("enabled")
     if not isinstance(enabled, bool):
         raise Fail("Stato non valido.")
-    cfg, secret, ca_pem, ca_new = _ldap_candidate(req, enabled)
+    cfg, secret, ca_pem, ca_new = _ldap_candidate(req)
     was = ldap_enabled()
     if enabled:
         if not _ldap_cfg_ready(cfg) or not secret:
@@ -2944,7 +2946,7 @@ def op_offsite_copy_now(req):
 
 
 
-# ---------------------------- 8.5.2: token di sola lettura per altri programmi ----------------------------
+# ---------------------------- Token di sola lettura per altri programmi ----------------------------
 # Un solo token, pensato per un programma di monitoraggio (per esempio sondanet) che vuole i NOMI dei dispositivi VPN.
 # Sul server resta solo l'impronta SHA-256 (readtoken.json, root:gruppo della dashboard 0640); il token si vede una
 # volta sola, quando lo crei. Il token apre soltanto GET /api/v1/peer-names: nome, IP e "sospeso" di ogni peer.
@@ -3019,13 +3021,10 @@ def op_readtoken_revoke(req):
     return {"enabled": False}
 
 
-# ---------------------------- 9.3: temperatura del nodo, letta da Checkmk ----------------------------
+# ---------------------------- Temperatura del nodo, letta da Checkmk ----------------------------
 # Una macchina virtuale non vede i sensori del computer su cui gira. Checkmk li legge gia' dai nodi Proxmox e sa anche su quale
 # nodo si trova ogni macchina: qui si chiede a lui, con un utente di automazione che puo' solo leggere. Il segreto resta in un file
 # di root (checkmk.json, 0600) e la dashboard non lo vede mai.
-import http.client
-import ssl
-from urllib.parse import urlsplit
 
 CHECKMK_EVERY = float(os.environ.get("WGDASH_CHECKMK_EVERY", "60"))     # secondi tra due letture (cambia solo nei test)
 CHECKMK_MAX = 4 * 1024 * 1024

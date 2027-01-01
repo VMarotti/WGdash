@@ -35,8 +35,8 @@ It runs on the WireGuard server itself: plain Python standard library, no framew
 You need Python 3.9 or later and the `wg` command (package `wireguard-tools`). No interface is created and nothing on the system is changed.
 
 ```bash
-git clone https://github.com/VMarotti/wgdash.git && cd wgdash
-python3 packaging/demo/demo.py 8099
+git clone https://github.com/VMarotti/WGdash.git && cd WGdash
+python3 demo/demo.py 8099
 ```
 
 Then open `http://127.0.0.1:8099` and sign in as `admin` with password `password-di-prova-123`. English is at the bottom of the menu.
@@ -44,12 +44,11 @@ Then open `http://127.0.0.1:8099` and sign in as `admin` with password `password
 ### Install
 
 wgdash is packaged as an RPM for **AlmaLinux 10**. Other systems are not supported or tested.
-Build the package (needs Docker), copy it to the server and install it there as root:
+Download the RPM from [Releases](https://github.com/VMarotti/WGdash/releases), copy it to the server and install it there as root:
 
 ```bash
-bash packaging/build.sh                           # on your computer: the RPM ends up in dist/
 dnf install epel-release                          # on the server; EPEL provides python3-maxminddb, used by the map
-dnf install ./wgdash-10.1.0-1.el10.noarch.rpm
+dnf install ./wgdash-10.1.1-1.el10.noarch.rpm
 wgdash-setup                                      # first user, address and port, WireGuard if missing, firewall
 wgdash-geoip-update                               # optional: DB-IP Lite databases, for places on the map
 ```
@@ -58,6 +57,7 @@ The package never touches an existing `wg0.conf`. The dashboard listens on port 
 and put an HTTPS reverse proxy in front of it if you need more. The map puts the server in Rome by default: set
 `WGDASH_HOME_LAT`, `WGDASH_HOME_LON` and `WGDASH_HOME_NAME` with `systemctl edit wgdash`.
 
+To build the package yourself (needs Docker): `bash packaging/build.sh`, the RPM ends up in `dist/`.
 The full manual is [wgdash/README.en.md](wgdash/README.en.md).
 
 ### Security
@@ -65,11 +65,11 @@ The full manual is [wgdash/README.en.md](wgdash/README.en.md).
 Two processes: the web part runs as an unprivileged user and cannot read the server's private key; only a small root helper edits
 `wg0.conf`, and it validates every request again. Changes ask for your password. Strict CSP, scrypt password hashes, lockout after
 repeated failures. The model is described in [wgdash/SICUREZZA.md](wgdash/SICUREZZA.md) (Italian), and the test tools (penetration test, LDAP test,
-helper fuzzing) are in [`wgdash/tools`](wgdash/tools). Nobody outside the project has audited the code.
+helper fuzzing) are in [`tests`](tests). Nobody outside the project has audited the code.
 
 ### Good to know
 
-- Comments and documentation in the code are in Italian. The English pages are generated from the Italian ones with [`packaging/lingua`](packaging/lingua).
+- Comments and documentation in the code are in Italian. The English pages are generated from the Italian ones with [`lingua`](lingua).
 - "Sondanet", named in some settings, is a separate network probe by the same author. It is not published and wgdash does not need it.
 - WireGuard is a registered trademark of Jason A. Donenfeld. This project is not affiliated with or endorsed by the WireGuard project.
 
@@ -96,8 +96,8 @@ Gira direttamente sul server WireGuard: solo la libreria standard di Python, sen
 Servono Python 3.9 o successivo e il comando `wg` (pacchetto `wireguard-tools`). Non viene creata nessuna interfaccia e il sistema non viene modificato.
 
 ```bash
-git clone https://github.com/VMarotti/wgdash.git && cd wgdash
-python3 packaging/demo/demo.py 8099
+git clone https://github.com/VMarotti/WGdash.git && cd WGdash
+python3 demo/demo.py 8099
 ```
 
 Poi apri `http://127.0.0.1:8099` ed entra come `admin` con password `password-di-prova-123`.
@@ -105,12 +105,11 @@ Poi apri `http://127.0.0.1:8099` ed entra come `admin` con password `password-di
 ### Installazione
 
 wgdash è un pacchetto RPM per **AlmaLinux 10**. Gli altri sistemi non sono supportati né provati.
-Costruisci il pacchetto (serve Docker), copialo sul server e installalo lì da root:
+Scarica l'RPM dalle [Release](https://github.com/VMarotti/WGdash/releases), copialo sul server e installalo lì da root:
 
 ```bash
-bash packaging/build.sh                           # sul tuo computer: l'RPM finisce in dist/
 dnf install epel-release                          # sul server; da EPEL arriva python3-maxminddb, usato dalla mappa
-dnf install ./wgdash-10.1.0-1.el10.noarch.rpm
+dnf install ./wgdash-10.1.1-1.el10.noarch.rpm
 wgdash-setup                                      # primo utente, indirizzo e porta, WireGuard se manca, firewall
 wgdash-geoip-update                               # facoltativo: database DB-IP Lite, per i luoghi sulla mappa
 ```
@@ -119,6 +118,7 @@ Il pacchetto non tocca mai un `wg0.conf` esistente. La dashboard ascolta sulla p
 e mettile davanti un proxy HTTPS se ti serve altro. La mappa mette il server a Roma: per spostarlo imposta
 `WGDASH_HOME_LAT`, `WGDASH_HOME_LON` e `WGDASH_HOME_NAME` con `systemctl edit wgdash`.
 
+Per costruire il pacchetto da solo (serve Docker): `bash packaging/build.sh`, l'RPM finisce in `dist/`.
 Il manuale completo è [wgdash/README.md](wgdash/README.md).
 
 ### Sicurezza
@@ -126,11 +126,11 @@ Il manuale completo è [wgdash/README.md](wgdash/README.md).
 Due processi: la parte web gira come utente senza privilegi e non può leggere la chiave privata del server; solo un piccolo helper di root modifica
 `wg0.conf`, e ricontrolla ogni richiesta. Le modifiche chiedono la password. CSP rigida, password salvate come hash scrypt, blocco dopo troppi
 tentativi. Il modello è descritto in [wgdash/SICUREZZA.md](wgdash/SICUREZZA.md), gli strumenti di prova (penetration test, prove LDAP, fuzzing
-dell'helper) sono in [`wgdash/tools`](wgdash/tools). Il codice non è stato verificato da nessuno di esterno al progetto.
+dell'helper) sono in [`tests`](tests). Il codice non è stato verificato da nessuno di esterno al progetto.
 
 ### Da sapere
 
-- Le pagine inglesi si generano da quelle italiane con [`packaging/lingua`](packaging/lingua).
+- Le pagine inglesi si generano da quelle italiane con [`lingua`](lingua).
 - "Sondanet", nominata in alcune impostazioni, è una sonda di rete separata dello stesso autore. Non è pubblicata e wgdash funziona senza.
 - WireGuard è un marchio registrato di Jason A. Donenfeld. Questo progetto non è affiliato al progetto WireGuard né approvato da esso.
 

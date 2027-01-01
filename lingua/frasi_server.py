@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Le frasi in italiano che il server (app.py e wgdash-helper) manda alle pagine o scrive nel registro (10.1).
+"""Le frasi in italiano che il server (app.py e wgdash-helper) manda alle pagine o scrive nel registro.
 
   python3 packaging/lingua/frasi_server.py          quelle che mancano in wgdash/lingua_en.json: chiave <tab> file:riga
   python3 packaging/lingua/frasi_server.py tutte    tutte quante
@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "wgdash")
+ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wgdash")
 LOGS = {"print", "compile", "search", "findall", "fullmatch", "match", "send_header", "get", "startswith", "ArgumentParser", "add_argument"}
 # non arrivano nelle pagine: nome di un servizio di Checkmk, intestazioni, protocolli, errori interni, stampe del servizio
 HIDDEN = re.compile(r"^(Proxmox VE VM Info|temperatura letta|storico non valido|sottocomando non consentito|corpo|Bearer realm|nessun indirizzo|helper occupato|"

@@ -532,7 +532,7 @@ $("ofCopyNow").addEventListener("click", () => confirmDlg({
   after: () => { dlg.close(); loadOff(); },
 }));
 
-/* ---------- 8.5.2: token di sola lettura per altri programmi ---------- */
+/* ---------- Token di sola lettura per altri programmi ---------- */
 let RT = null;
 async function loadToken() {
   try { RT = await api("/api/readtoken"); }
@@ -580,7 +580,7 @@ $("rtRevoke").addEventListener("click", () => confirmDlg({
   after: () => { dlg.close(); loadToken(); },
 }));
 
-/* ---------- 9.1: collegamento a sondanet ---------- */
+/* ---------- Collegamento a sondanet ---------- */
 async function loadSonda() {
   let url;
   try { url = (await api("/api/client-config")).sondanet_url || ""; } catch (e) { setBanner("Impossibile leggere l'indirizzo di sondanet: " + e.message); return; }
@@ -594,7 +594,7 @@ $("snSave").addEventListener("click", () => confirmDlg({
   after: () => { dlg.close(); loadSonda(); },
 }));
 
-/* ---------- 9.3: temperatura del nodo letta da Checkmk ---------- */
+/* ---------- Temperatura del nodo letta da Checkmk ---------- */
 async function loadCheckmk(fill) {
   let c;
   try { c = await api("/api/checkmk"); } catch (e) { setBanner("Impossibile leggere il collegamento a Checkmk: " + e.message); return; }

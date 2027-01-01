@@ -1,4 +1,4 @@
-import os, asyncio, sys, json, time
+import os, asyncio, sys, time
 NAME = "Portatile-UI-%d" % (int(time.time()) % 100000)
 from playwright.async_api import async_playwright
 B, USER, PW, OUT = sys.argv[1:5]
@@ -38,7 +38,6 @@ async def main():
         pg.on("pageerror", lambda e: errs.append(str(e)))
         await login(pg)
         await pg.goto(B + "/devices.html"); await pg.wait_for_timeout(1200)
-        n0 = await pg.evaluate("document.body.innerText.split('Portatile-UI').length")
         await pg.click("#addBtn"); await pg.wait_for_timeout(800)
         await pg.fill("#dlgBody input[type=text] >> nth=0", NAME)
         await pg.fill("#dlgBody input[type=password]", PW)

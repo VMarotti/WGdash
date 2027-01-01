@@ -279,7 +279,7 @@ function applyTheme(t) {
 }
 try { applyTheme(localStorage.getItem("wgdash-theme")); } catch (e) { /* ignora */ }
 
-/* ---------- lingua (10.1) ----------
+/* ---------- lingua ----------
    La pagina inglese è un altro file, scelto dal server con questo cookie. Vale per questo browser: gli altri non cambiano. */
 const LANG = document.documentElement.lang === "en" ? "en" : "it";
 const langWanted = () => /(?:^|;) ?wgdash-lang=en(?:;|$)/.test(document.cookie) ? "en" : "it";

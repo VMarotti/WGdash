@@ -19,7 +19,7 @@ La dashboard non puo' leggere la chiave privata del server ne' modificare i peer
 
 | Percorso | Contenuto |
 |---|---|
-| `/usr/share/wgdash/` | il programma (pacchetto RPM `wgdash`): `app.py`, `wgdash-helper`, i comandi, `static/` (pagine; in `static/en/` quelle in inglese), `lingua_en.json` (messaggi del server in inglese), `tools/`, questo README e `README.en.md`, `SICUREZZA.md`, `VERSION` |
+| `/usr/share/wgdash/` | il programma (pacchetto RPM `wgdash`): `app.py`, `wgdash-helper`, i comandi, `static/` (pagine; in `static/en/` quelle in inglese), `lingua_en.json` (messaggi del server in inglese), questo README e `README.en.md`, `SICUREZZA.md`, `VERSION` |
 | `/usr/sbin/` | collegamenti ai comandi: `wgdash-setup`, `wgdash-check`, `wgdash-passwd`, `wgdash-names`, `wgdash-client-update`, `wgdash-geoip-update` |
 | `/usr/lib/systemd/system/wgdash.service`, `wgdash-helper.service` | le unit (non modificarle: un aggiornamento le riscrive) |
 | `/etc/systemd/system/wgdash.service.d/override.conf` | **indirizzo, porta e interfaccia della dashboard** (sopravvive agli aggiornamenti) |
@@ -40,9 +40,7 @@ La dashboard non puo' leggere la chiave privata del server ne' modificare i peer
 | `/var/log/wgdash-audit.log` | registro di tutte le modifiche (chi, cosa, quando; nessun segreto) |
 | `/run/wgdash/helper.sock` | socket tra dashboard e helper |
 | `/usr/sbin/wgdash-check` | controllo di stato dell'installazione (sola lettura) |
-| `/root/wgdash-backup-*.tar.gz` | copie fatte prima del passaggio dall'installer `.sh` al pacchetto RPM (e dai vecchi installer) |
-| `/root/wgdash-pre-rpm/` | la vecchia installazione `.sh` messa da parte dal pacchetto RPM (si puo' cancellare dopo i controlli) |
-| `/etc/sysctl.d/99-wgdash-forward.conf` | inoltro IPv4 (solo se l'ha creato `wgdash-setup` o il vecchio installer) |
+| `/etc/sysctl.d/99-wgdash-forward.conf` | inoltro IPv4 (solo se l'ha creato `wgdash-setup`) |
 
 ## Dove stanno le chiavi
 
@@ -108,9 +106,9 @@ emergenza) e si prova con il pulsante «Prova la configurazione».
 - Gli utenti si gestiscono nella directory: la pagina Account mostra l'elenco in sola lettura (membri del gruppo e ultimo
   accesso). Il nome utente LDAP deve avere solo lettere, numeri, `.` `_` `-`.
 - **Recupero se resti chiuso fuori**: da root, `wgdash-passwd --ldap-off`.
-- Prova senza una vera directory: `tools/ldap_testserver.py` (server LDAP finto con TLS) e `tools/pentest_ldap.py`.
+- Prova senza una vera directory: nel sorgente ci sono `tests/ldap_testserver.py` (server LDAP finto con TLS) e `tests/pentest_ldap.py`.
 
-## Copie su NAS e registro via syslog (v8.5)
+## Copie su NAS e registro via syslog
 
 Da **Impostazioni → Copie e registro** (serve la password di conferma):
 
@@ -127,7 +125,7 @@ Da **Impostazioni → Copie e registro** (serve la password di conferma):
 - **Attenzione:** `wg0.conf` contiene la chiave privata del server e le chiavi condivise: limita l'accesso alla cartella del
   NAS. Se il NAS usa «root squash» i permessi 0600 possono essere ignorati: la protezione e' quella della cartella.
 
-## Disconnessione automatica per inattivita' (v8.5.1)
+## Disconnessione automatica per inattivita'
 
 In **Impostazioni → Accesso → Disconnessione automatica** si sceglie dopo quanto tempo senza uso la sessione si chiude
 (5, 15, 30 minuti, 1, 2, 4, 8 o 12 ore; predefinito **1 ora**). Conta solo l'uso vero (clic, tasti, tocchi, movimento del
@@ -136,7 +134,7 @@ mouse): l'aggiornamento automatico delle pagine non tiene viva la sessione. Un m
 emergenza (per gli utenti LDAP resta in piu' il limite assoluto di 4 ore). Le uscite per inattivita' sono nel registro
 (`idle_logout`).
 
-## Nomi dei dispositivi per altri programmi (v8.5.2)
+## Nomi dei dispositivi per altri programmi
 Un programma di monitoraggio (per esempio una sonda di rete) puo' leggere **nome, indirizzo VPN e stato sospeso** dei
 dispositivi con un token di sola lettura. Si crea in **Impostazioni > Altri programmi**: scegli da quali indirizzi e'
 accettato (consigliato: solo l'IP del programma), conferma con la password e copia il token, che viene mostrato una volta sola.
@@ -145,16 +143,16 @@ Il programma chiede `GET /api/v1/peer-names` con l'intestazione `Authorization: 
 Il token non apre nessun'altra pagina o API e non permette modifiche; ce n'e' uno solo (crearne uno nuovo sostituisce il
 vecchio) e si revoca dalla stessa scheda. Sul server resta solo l'impronta SHA-256 in `/etc/wgdash/readtoken.json`.
 
-## Collegamento a sondanet (v9.1)
+## Collegamento a sondanet
 In **Impostazioni > Altri programmi > Collegamento a sondanet** si scrive l'indirizzo di sondanet come lo si apre nel browser
 (per esempio `https://192.168.1.20:8443`) e si salva con la password. Da quel momento la scheda di ogni dispositivo ha il
 pulsante **Apri Sondanet**, che apre in un'altra scheda la Ricerca di sondanet gia' filtrata su quel dispositivo, ultime 24 ore
 (sondanet 5.7 o successiva). C'e' anche nel pannello di lato e, per piu' dispositivi insieme, nell'elenco. Campo vuoto = nessun pulsante.
 Al contrario, `host.html?ip=10.0.0.2` apre qui il dispositivo con quell'indirizzo VPN: e' il collegamento che usa sondanet
 (5.4 o successiva). Ogni programma chiede il proprio accesso; dopo l'accesso si arriva alla pagina chiesta.
-L'indirizzo sta in `/etc/wgdash/settings.json` (`sondanet_url`): le versioni precedenti lo conservano senza usarlo.
+L'indirizzo sta in `/etc/wgdash/settings.json` (`sondanet_url`).
 
-## Storico, registro e corrente che manca (v9.2)
+## Storico, registro e corrente che manca
 - Configurazione, impostazioni e storico vengono portati sul disco (`fsync`) prima di sostituire il file precedente: dopo uno
   spegnimento brusco si ritrova la versione vecchia o quella nuova, mai un file vuoto.
 - Una volta al giorno lo storico viene copiato in `/var/lib/wgdash/history.json.ieri`. Se `history.json` fosse illeggibile la
@@ -163,7 +161,7 @@ L'indirizzo sta in `/etc/wgdash/settings.json` (`sondanet_url`): le versioni pre
   le voci trovate, non solo la prima pagina.
 - VPN spenta a tempo: se alla scadenza la riaccensione non riesce, si riprova ogni 5 secondi finche' `wg0` non riparte.
 
-## Anelli, velocita', app e siti (v9.3)
+## Anelli, velocita', app e siti
 - **Anelli.** Panoramica, Statistiche e schermo a parete mostrano processore, memoria e disco di questo server, letti da `/proc`,
   con la curva delle ultime 24 ore (`system.json`, un valore al minuto).
 - **Temperatura, da Checkmk.** Una macchina virtuale non vede i sensori del processore: la temperatura e' quella del nodo Proxmox su
@@ -181,10 +179,9 @@ L'indirizzo sta in `/etc/wgdash/settings.json` (`sondanet_url`): le versioni pre
   precedente, `"dispositivi": {}` cancella; al massimo 100 dispositivi e 256 KB. Oltre un'ora la pagina dice che i dati sono vecchi,
   dopo 48 ore li nasconde.
 - **Periodi.** Tutte le torte seguono il periodo scelto (24 ore, 7 giorni, 30 giorni, tutto) e cambiano subito: gli altri periodi
-  sono gia' pronti e una lettura non riuscita si ripete dopo mezzo secondo. Operatori e luoghi si contano per giorno da questa versione.
-- Le versioni precedenti ignorano i file nuovi e li lasciano dove sono: tornando alla 9.3 si ritrova tutto.
+  sono gia' pronti e una lettura non riuscita si ripete dopo mezzo secondo.
 
-## Lingua (v10.1)
+## Lingua
 
 - La scelta **Italiano / English** sta in fondo al menu (sul telefono dentro «Altro»), nella pagina di accesso e nella ricerca veloce
   (Ctrl K). Vale per il browser che stai usando: gli altri non cambiano. Si parte sempre in italiano.
@@ -193,10 +190,10 @@ L'indirizzo sta in `/etc/wgdash/settings.json` (`sondanet_url`): le versioni pre
   si scrive sempre in italiano. Per questo la ricerca nel Registro cerca le parole scritte nel file.
 - Per sbloccare le impostazioni del server la pagina inglese chiede la parola `UNLOCK`, per cambiare la chiave `ROTATE`; quelle italiane
   (`SBLOCCO` e `RUOTA`) valgono sempre.
-- Le risposte per gli altri programmi (`/api/v1/...`, Checkmk, sondanet) sono sempre in italiano, uguali a prima.
-- La scelta e' nel cookie `wgdash-lang`. Le versioni precedenti lo ignorano: con `dnf downgrade` non si perde nulla.
+- Le risposte per gli altri programmi (`/api/v1/...`, Checkmk, sondanet) sono sempre in italiano.
+- La scelta e' nel cookie `wgdash-lang`.
 
-## Nuova dashboard (v10.0)
+## La dashboard
 WGDASH dice **chi e' collegato e come sta**; che cosa ha fatto un dispositivo in rete lo dice sondanet, a un clic di distanza.
 - **Panoramica**, in una sola schermata: in alto le cose da guardare, che compaiono solo quando ce ne sono (pacchetti persi, server
   al limite, collegamento da un Paese nuovo); la mappa 3D o l'Orbita con accanto chi e' collegato adesso; sotto il grafico *Nel tempo*
@@ -210,72 +207,31 @@ WGDASH dice **chi e' collegato e come sta**; che cosa ha fatto un dispositivo in
 - **Scheda del dispositivo** in quattro parti: Riepilogo, Sessioni, Qualita', Configurazione.
 - **Sessioni** (`sessions.json`). Per ogni dispositivo: inizio, durata, da dove, operatore, traffico, cambi di rete. Le ultime 500, con
   CSV (`GET /api/sessions.csv?id=`, senza `id` tutti i dispositivi). WireGuard non ha un vero accesso o una vera uscita: una sessione
-  finisce quando il dispositivo tace da piu' di 15 minuti. Al primo avvio della 10.0 si ricostruiscono quelle delle ultime 24 ore dai
-  minuti gia' salvati, e lo stesso succede per il tempo passato con una versione precedente.
+  finisce quando il dispositivo tace da piu' di 15 minuti.
 - **Colori.** Blu notte e grafite; il verde vuol dire solo «collegato». Tema chiaro e tema scuro seguono il computer o la scelta fatta.
-- Dati e impostazioni nello stesso formato della 9.3.0: con `dnf downgrade` non si perde nulla. `sessions.json` resta al suo posto,
-  la 9.3.0 non lo legge e tornando alla 10.0 le sessioni sono di nuovo li'.
 
-## Nuova grafica (v8.7)
+## Posizione e mappe
 
-- **Panoramica.** L'*Orbita* mostra il server e i dispositivi intorno: piu' uno e' vicino, piu' risponde in fretta; gli impulsi
-  sul cavo sono il traffico di adesso. Le *Corsie* mostrano le ultime 24 ore di ogni dispositivo: fascia chiara = collegato,
-  sopra il download, sotto l'upload. In alto si sceglie se vederle insieme o una sola (la scelta resta nel browser).
-- L'oggetto disegnato (telefono, tablet, portatile, PC, mini PC) e' ricavato dal **nome** del dispositivo, poi dalla nota:
-  per cambiarlo basta un nome che contenga per esempio «iPad», «Notebook», «PC», «NAS».
-- **Dispositivi.** Dettagli e gestione sono in una sola pagina: clic sul dispositivo, poi menu «Gestisci».
-- **Ctrl K** (o la lente sul telefono) apre la ricerca rapida di dispositivi, pagine e azioni.
-- Dati e impostazioni hanno lo stesso formato della 8.6.0: si puo' tornare indietro con `dnf downgrade` senza perdere nulla.
-
-## Posizione vera, torte e linee (v9.0)
-
-- **Posizione.** L'indirizzo IP dice qual e' l'operatore, non dove si trova il telefono: per questo la mappa puo' sbagliare di
-  centinaia di chilometri. Dalla 9.0 una posizione ricavata dall'IP e' disegnata come cerchio tratteggiato («zona di ...»). Per
-  quella vera il telefono la manda da solo con l'app gratuita **OwnTracks** (iPhone e Android): nella scheda del dispositivo,
-  sotto la mappa, aprire «Posizione vera, dal telefono» e inquadrare il codice. A mano: modalita' HTTP, indirizzo
-  `http://IP-DEL-SERVER:8099/api/v1/posizione`. Si conserva solo l'ultima posizione (`/var/lib/wgdash/positions.json`), vale 12 ore
-  e si cancella con «Dimentica la posizione del telefono». Se dopo l'invio il dispositivo torna sulla rete di casa o cambia
-  Paese, vale di nuovo l'indirizzo.
+- **Mappa 3D**: l'Italia vista dal satellite, con i rilievi veri. Il server sta fisso a **Roma** (per spostarlo: `WGDASH_HOME_LAT`,
+  `WGDASH_HOME_LON`, `WGDASH_HOME_NAME` nel drop-in di `wgdash.service`). Se un dispositivo si collega **dall'estero** la vista passa da
+  sola al mondo, con giorno e notte di quel momento. Serve WebGL 2 (tutti i browser recenti); se manca si apre l'Orbita. Le immagini
+  sono nel pacchetto: il browser non scarica niente da Internet.
+- **Posizione.** L'indirizzo IP dice qual e' l'operatore, non dove si trova il telefono: per questo la mappa puo' sbagliare di centinaia
+  di chilometri. Una posizione ricavata dall'IP e' disegnata come cerchio tratteggiato («zona di ...»). Per quella vera il telefono la
+  manda da solo con l'app gratuita **OwnTracks** (iPhone e Android): nella scheda del dispositivo, in Configurazione, aprire «Posizione
+  vera, dal telefono» e inquadrare il codice. A mano: modalita' HTTP, indirizzo `http://IP-DEL-SERVER:8099/api/v1/posizione`. Si conserva
+  solo l'ultima posizione (`/var/lib/wgdash/positions.json`), vale 12 ore e si cancella con «Dimentica la posizione del telefono».
 - Va bene anche qualunque programma che mandi `POST` con `Content-Type: application/json` e `{"lat": 41.9028, "lon": 12.4964, "acc": 15}`.
-- **Torte.** Prime 5 voci e «Altri»; operatori e luoghi si ricavano minuto per minuto dall'indirizzo di allora, quindi solo per le
-  ultime 24 ore. Luogo = zona stimata dall'IP.
-- **Linee.** Un punto ogni 5 minuti, scala logaritmica fino al picco di quel dispositivo e media sui punti vicini; i valori veri
-  si leggono passando sopra. Chi non si collega da 24 ore e' elencato sotto. Nei grafici del traffico la scala e' a radice.
-- **Paese mai visto.** Avviso per 24 ore se un dispositivo si collega da un Paese nuovo per lui.
-- Dati e impostazioni hanno lo stesso formato della 8.9.0: `dnf downgrade` non perde nulla.
-
-## Mappa piena, tessere e pagine veloci (v8.9)
-
-- La mappa arriva fino ai bordi: oltre l'Italia si vedono Europa e Mediterraneo (Sentinel-2, stessa fonte).
-- Le ultime 24 ore sono 48 tessere da mezz'ora: vuota = non collegato, verde = collegato, blu o ambra = traffico
-  (download o upload), piu' carica da 20 Kb/s, 100 Kb/s, 500 Kb/s e 2 Mb/s medi. La scala e' uguale per tutti.
-- Chi ha fatto l'accesso riusa la stessa connessione (HTTP/1.1) finche' le sue connessioni aperte sono poche; accessi,
-  modifiche e richieste con un corpo la chiudono sempre. Pagine e fogli di stile richiamano i file con `?v=impronta`:
-  il browser li tiene, e dopo un aggiornamento o un ritorno indietro prende subito quelli giusti.
-- Dati e impostazioni hanno lo stesso formato della 8.8.0: `dnf downgrade` non perde nulla.
-
-## Italia e mondo in 3D (v8.8)
-
-- **Mappa 3D** nella Panoramica: l'Italia vista dal satellite, con i rilievi veri. Il server sta fisso a **Roma**
-  (per spostarlo: `WGDASH_HOME_LAT`, `WGDASH_HOME_LON`, `WGDASH_HOME_NAME` nel drop-in di `wgdash.service`). Se un
-  dispositivo si collega **dall'estero** la vista passa da sola al mondo, con giorno e notte di quel momento.
-  La posizione viene dall'indirizzo IP: sulle reti mobili indica spesso la sede dell'operatore.
-- Serve WebGL 2 (tutti i browser recenti); se manca si apre l'Orbita. Le immagini sono nel pacchetto: niente viene
-  scaricato da Internet dal browser.
-- L'immagine di un dispositivo dipende dal nome: iPhone, Galaxy/Android, iPad/tablet, MacBook/notebook, PC, NAS,
+- L'immagine di un dispositivo dipende dal **nome**, poi dalla nota: iPhone, Galaxy/Android, iPad/tablet, MacBook/notebook, PC, NAS,
   router, TV, Raspberry/mini PC. Per cambiarla basta rinominare il dispositivo.
-- **Eventi dal vivo**: chi si collega accende il cavo e fa comparire un avviso; chi cade si spegne piano. La caduta si
-  vede dopo circa 3 minuti senza contatto, perche' WireGuard non avvisa quando un dispositivo sparisce.
-- **Schermo a parete**: pulsante "A parete" o indirizzo `/?parete`. Tiene viva la sessione fino alla durata massima.
-- **Scheda del dispositivo**: percorso dispositivo, operatore, server con la latenza; calendario delle presenze di 26
-  settimane (`GET /api/presence?id=`), preso dai consumi giornalieri gia' salvati.
-- Dati e impostazioni hanno lo stesso formato della 8.7.0: `dnf downgrade` non perde nulla.
+- **Paese mai visto.** Avviso per 24 ore se un dispositivo si collega da un Paese nuovo per lui.
+- **Schermo a parete**: pulsante «A parete» o indirizzo `/?parete`. Tiene viva la sessione fino alla durata massima.
 
 ## Aggiornamento delle statistiche
 
 La dashboard campiona WireGuard **ogni secondo** (variabile `WGDASH_INTERVAL`, predefinita 1) e le pagine delle
 statistiche (Panoramica, scheda del dispositivo, Statistiche) si aggiornano **ogni mezzo secondo**. L'aggiornamento si ferma quando
-la scheda e' nascosta e riparte appena ci si torna. Lo storico dei grafici resta di 24 ore. Dalla 8.5 il browser riceve solo **cio' che e' cambiato** (i dispositivi con dati nuovi), non l'intero stato ogni volta: con tanti dispositivi e piu' schede aperte il traffico e il carico sul server scendono molto, senza cambiare i dati mostrati.
+la scheda e' nascosta e riparte appena ci si torna. Lo storico dei grafici resta di 24 ore. Il browser riceve solo **cio' che e' cambiato**, non l'intero stato ogni volta.
 
 ## Cambiare indirizzo o porta della dashboard
 
@@ -308,12 +264,7 @@ Altre variabili facoltative: `WGDASH_ALLOWED_HOSTS`, `WGDASH_SESSION_HOURS`, `WG
   indirizzo e porta, WireGuard se manca, firewall, avvio). Il pacchetto da solo non avvia nulla su un server nuovo.
 - **Aggiornare**: `dnf upgrade ./wgdash-VERSIONE.noarch.rpm`. Conserva utenti, storico, impostazioni, indirizzo e porta
   della dashboard e non modifica mai `wg0.conf` ne' l'interfaccia `wg0`: si riavviano solo `wgdash-helper` e `wgdash`.
-- **Dall'installer `.sh` al pacchetto RPM**: `dnf install ./wgdash-VERSIONE.noarch.rpm`. Il pacchetto riconosce la
-  vecchia installazione in `/opt/wgdash`, ne fa una copia in `/root/wgdash-backup-pre-rpm-*.tar.gz`, sposta i vecchi
-  file in `/root/wgdash-pre-rpm/`, abilita le unit del pacchetto e riavvia la dashboard. `wg0` non viene toccata.
 - **Tornare indietro** a una versione RPM precedente: `dnf downgrade ./wgdash-VECCHIA.noarch.rpm`.
-- **Tornare all'installer `.sh`**: `dnf remove wgdash`, poi lancia l'installer `.sh` di prima: ritrova utenti e
-  impostazioni (la rimozione del pacchetto non cancella mai `/etc/wgdash`, `/var/lib/wgdash`, il registro e `wg0.conf`).
 - **Disinstallare**: `dnf remove wgdash` ferma e toglie solo la dashboard. Restano `/etc/wgdash`, `/var/lib/wgdash`,
   `/var/lib/wgdash-helper`, `/var/backups/wgdash`, `/var/log/wgdash-audit.log`, il drop-in in
   `/etc/systemd/system/wgdash.service.d/` e l'utente `wgdash`: eliminali a mano se non servono piu'. WireGuard e

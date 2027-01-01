@@ -2,7 +2,7 @@
 """Fuzzing dell'helper: input casuali/ostili alle operazioni, controllo dell'integrita' di wg0.conf dopo ognuna.
 
 Va lanciato su una copia di prova (usa file temporanei, non tocca /etc). Richiede wireguard-tools per un
-`wg-quick strip` reale (apt install wireguard-tools). Uso:  python3 tools/fuzz_helper.py [iterazioni] [seed]
+`wg-quick strip` reale (apt install wireguard-tools). Uso:  python3 tests/fuzz_helper.py [iterazioni] [seed]
 """
 import base64
 import importlib.machinery
@@ -19,7 +19,7 @@ import time
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HELPER = os.path.join(HERE, "..", "wgdash-helper")
+HELPER = os.environ.get("WGDASH_HELPER") or os.path.join(HERE, "..", "wgdash", "wgdash-helper")
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 3000
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10**6)
 random.seed(SEED)
@@ -240,7 +240,7 @@ def fz_offsite():
 
 
 def fz_readtoken():
-    """8.5.2: token di sola lettura. Reti e etichette ostili; il file deve restare valido e senza il token in chiaro."""
+    """Token di sola lettura. Reti e etichette ostili; il file deve restare valido e senza il token in chiaro."""
     d = {"allowed": random.choice(["", "192.168.1.20", "192.168.1.0/24, 10.0.0.0/8", "0.0.0.0/0", "::/0", "1.2.3.4/33", "a,b", ",,,", " " * 50,
                                    ["10.0.0.1"] * 20, ["10.0.0.1", 5], taint("10.0.0.1"), rs(30), "x" * 600, rany()]),
          "label": random.choice(["sondanet", "", "x" * 200, taint("sonda"), rs(20), rany()]), "actor": random.choice(["fz", rany()])}
@@ -258,7 +258,7 @@ def fz_readtoken():
 
 
 def fz_checkmk():
-    """9.3.0: collegamento a Checkmk. Indirizzi e segreti ostili; il file resta 0600, valido e senza caratteri nascosti."""
+    """Collegamento a Checkmk. Indirizzi e segreti ostili; il file resta 0600, valido e senza caratteri nascosti."""
     d = {"url": random.choice(["", "http://127.0.0.1:9/monitoring", "http://127.0.0.1:9/m/../x", "http://u:p@127.0.0.1:9/m", "https://[::1]:9/m", "http://127.0.0.1:99999/m", "file:///etc/passwd",
                                taint("http://127.0.0.1:9/m"), rs(40), "http://" + "a" * 500, rany()]),
          "user": random.choice(["dashboard", "", "a b", taint("dash"), "x" * 80, rany()]), "secret": random.choice(["segreto", "", taint("seg"), "x" * 300, "a\r\nX: 1", rany()]),

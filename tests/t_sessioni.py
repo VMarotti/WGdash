@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Novita' della 10.0.0 lato server: python3 t_1000.py CARTELLA_PROGRAMMA [PORTA [CARTELLA_DELLA_9.3.0]]
+"""Sessioni dei dispositivi, lato server: python3 t_sessioni.py CARTELLA_PROGRAMMA [PORTA [CARTELLA_DI_UNA_9.3.0]]
 Sessioni dei dispositivi: il conto (con l'orologio finto), il disco, le pagine via HTTP, il ritorno alla 9.3.0 e il nuovo aggiornamento."""
 import atexit, csv, hashlib, http.client, importlib.machinery, importlib.util, io, json, os, shutil, signal, subprocess, sys, tempfile, time
 qui = os.path.dirname(os.path.abspath(__file__)); src = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 18431

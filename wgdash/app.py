@@ -20,20 +20,19 @@ modulo `maxminddb` (apt install python3-maxminddb).
 import base64
 import collections
 import csv
-import io
-import itertools
-import re
-import shutil
-from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import hmac
 import http.cookies
+import io
 import ipaddress
+import itertools
 import json
 import math
 import os
+import re
 import secrets
+import shutil
 import signal
 import socket
 import stat
@@ -41,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -60,7 +60,7 @@ STATE_DIR = os.environ.get("WGDASH_STATE") or os.environ.get("STATE_DIRECTORY") 
 GEO_CITY = os.environ.get("WGDASH_GEO_CITY", os.path.join(STATE_DIR, "dbip-city-lite.mmdb"))
 GEO_ASN = os.environ.get("WGDASH_GEO_ASN", os.path.join(STATE_DIR, "dbip-asn-lite.mmdb"))
 SETTINGS_FILE = os.environ.get("WGDASH_SETTINGS", "/etc/wgdash/settings.json")
-READTOKEN_FILE = os.environ.get("WGDASH_READTOKEN", "/etc/wgdash/readtoken.json")    # 8.5.2: token di sola lettura (solo impronta)
+READTOKEN_FILE = os.environ.get("WGDASH_READTOKEN", "/etc/wgdash/readtoken.json")    # Token di sola lettura (solo impronta)
 HELPER_SOCK = os.environ.get("WGDASH_SOCK", "/run/wgdash/helper.sock")
 UPLINK = os.environ.get("WGDASH_UPLINK", "")     # interfaccia verso internet (vuoto = rilevata dalla rotta di default)
 HOST = os.environ.get("WGDASH_HOST", "127.0.0.1")
@@ -210,7 +210,7 @@ PROTECTED_STATIC = {   # solo dopo il login
 for _n in ("server", "italia", "italia-rilievo", "europa", "europa-rilievo", "mondo", "mondo-notte", "carta-mondo", "carta-europa", "carta-italia") + tuple(
         k + s for k in ("phone", "android", "tablet", "laptop", "pc", "mini", "router", "nas", "tv", "tower") for s in ("", "-off")):
     (PUBLIC_STATIC if _n in ("phone", "server") else PROTECTED_STATIC)["/img/%s.webp" % _n] = ("img/%s.webp" % _n, "image/webp")   # quelle due anche nella pagina di accesso
-for _t in (PUBLIC_STATIC, PROTECTED_STATIC):        # 10.1: le copie inglesi dei programmi delle pagine, /en/x.js (le pagine le sceglie _static)
+for _t in (PUBLIC_STATIC, PROTECTED_STATIC):        # Le copie inglesi dei programmi delle pagine, /en/x.js (le pagine le sceglie _static)
     _t.update({"/en" + _n: ("en/" + _f, _c) for _n, (_f, _c) in list(_t.items()) if _f.endswith(".js") and "/" not in _f})
 
 
@@ -309,7 +309,7 @@ IDLE_UNIT = float(os.environ.get("WGDASH_IDLE_UNIT_S", "60"))    # secondi per "
 DEFAULT_SETTINGS = {"endpoint": "", "dns": [], "mtu": 1280, "keepalive": 25, "allowed_ips": "0.0.0.0/0",
                     "quality_probe": True, "quality_interval": 30, "server_key_rotated": None, "idle_minutes": IDLE_DEFAULT,
                     "sondanet_url": ""}
-# 9.1: indirizzo di sondanet, solo http(s)://nome[:porta] (finisce in un collegamento della pagina: niente altri schemi)
+# Indirizzo di sondanet, solo http(s)://nome[:porta] (finisce in un collegamento della pagina: niente altri schemi)
 SONDA_URL_RE = re.compile(r"https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:]{2,45}\])(?::[0-9]{1,5})?")
 
 
@@ -523,7 +523,7 @@ geo = Geo()
 
 
 # --------------------------------------------------------------------------
-# Posizione vera, mandata dal telefono (9.0). L'IP di un operatore mobile non dice dove si trova il dispositivo: qui il
+# Posizione vera, mandata dal telefono. L'IP di un operatore mobile non dice dove si trova il dispositivo: qui il
 # dispositivo la comunica da solo, passando dal tunnel. Si tiene solo l'ultima, mai lo storico.
 # --------------------------------------------------------------------------
 GPS_VALID_S = 12 * 3600     # dopo 12 ore senza aggiornamenti si torna alla stima dall'indirizzo IP
@@ -735,7 +735,7 @@ def nets_load():
                     net_add(time.strftime("%Y-%m-%d", time.localtime(b[0])), peer_id(key), ip, b[1] + b[2])
 
 
-# ---- sessioni (dalla 10.0) ----
+# ---- sessioni ----
 # WireGuard non ha un accesso e un'uscita: qui una sessione e' un periodo in cui il dispositivo si fa sentire. Finisce quando
 # tace da RECENT_S, e la sua fine e' l'ultimo contatto vero, non il momento in cui ce ne si accorge.
 SES_FILE = os.path.join(STATE_DIR, "sessions.json")
@@ -790,7 +790,7 @@ def ses_save():
 
 
 def ses_load():
-    """Rilegge le sessioni e aggiunge quello che manca dai minuti delle ultime 24 ore: tutto al primo avvio della 10.0, il pezzo
+    """Rilegge le sessioni e aggiunge quello che manca dai minuti delle ultime 24 ore: tutto al primo avvio, il pezzo
     in mezzo se nel frattempo ha girato una versione piu' vecchia (ritorno e nuovo aggiornamento)."""
     limit = time.time() + 3600
     def good(r):
@@ -1509,7 +1509,7 @@ pies_lock = threading.Lock()
 def build_pies(days):
     """Traffico e tempo collegato divisi per dispositivo, direzione, momento, operatore e luogo. Nelle ultime 24 ore
     operatore e luogo si ricavano minuto per minuto dall'indirizzo di allora; per 7 e 30 giorni si sommano i totali
-    giornalieri di nets.json (dalla 9.3), quindi `net_from` dice da quale giorno ci sono."""
+    giornalieri di nets.json, quindi `net_from` dice da quale giorno ci sono."""
     now = time.time()
     cut = int(now // 60) * 60 - BUCKETS * 60
     keep = {time.strftime("%Y-%m-%d", d): d.tm_wday for d in last_days(now, days)}
@@ -1828,7 +1828,7 @@ def build_server():
 
 
 # --------------------------------------------------------------------------
-# 9.3: come sta la macchina del server VPN (gli anelli di Panoramica e Statistiche)
+# Come sta la macchina del server VPN (gli anelli di Panoramica e Statistiche)
 # --------------------------------------------------------------------------
 PROC = os.environ.get("WGDASH_PROC", "/proc")               # cambia solo nelle prove
 SYS_FILE = os.path.join(STATE_DIR, "system.json")
@@ -1974,7 +1974,7 @@ def build_system(hist=False):
 
 
 # --------------------------------------------------------------------------
-# 9.3: prova di velocita' dentro la VPN
+# Prova di velocita' dentro la VPN
 # --------------------------------------------------------------------------
 # Misura il tunnel tra un dispositivo e questo server: i dati sono byte a caso (non si comprimono), fatti e buttati via qui.
 # Una prova per volta, solo da un dispositivo collegato alla VPN, con un tetto ai byte deciso dal server.
@@ -2067,7 +2067,7 @@ def device_at(ip):
 
 
 # --------------------------------------------------------------------------
-# 9.3: applicazioni e siti piu' usati, mandati da sondanet
+# Applicazioni e siti piu' usati, mandati da sondanet
 # --------------------------------------------------------------------------
 USO_FILE = os.path.join(STATE_DIR, "uso.json")
 USO_MAX = 256 << 10
@@ -2674,7 +2674,7 @@ ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("WGDASH_ALLOWED_HOSTS
 static_cache = {}           # nome -> (firma del file, contenuto, versione gzip o None, etag)
 
 
-# ---------------------------- 10.1: italiano o inglese ----------------------------
+# ---------------------------- Italiano o inglese ----------------------------
 # Il programma ragiona, salva e scrive nel registro sempre in italiano: cambiare lingua non cambia nessun dato. A un browser che ha
 # scelto l'inglese (cookie wgdash-lang=en) si mandano le pagine di static/en e, mentre la risposta parte, si traducono le frasi del
 # programma, solo nei campi elencati qui. Nomi, note e indirizzi scritti da chi usa la dashboard non si toccano mai.
@@ -2840,7 +2840,7 @@ def static_file(fname, ctype):
 
 # azione -> (operazione dell'helper, [(campo della richiesta, campo per l'helper)], richiede un dispositivo)
 
-# ---------------------------- 8.5.2: token di sola lettura ----------------------------
+# ---------------------------- Token di sola lettura ----------------------------
 readtoken_cache = {"key": None, "data": None}
 readtoken_use = {"at": 0, "ip": ""}
 
@@ -3126,7 +3126,7 @@ class Handler(BaseHTTPRequestHandler):
         if not sess:
             if path.startswith("/api/"):
                 return self._json(401, {"error": "non autenticato"})
-            # 9.1: chi arriva da un collegamento (per esempio da sondanet) dopo l'accesso torna alla pagina chiesta. Serve anche a chi
+            # Chi arriva da un collegamento (per esempio da sondanet) dopo l'accesso torna alla pagina chiesta. Serve anche a chi
             # l'accesso l'ha gia' fatto: con SameSite=Strict il browser non manda il cookie quando si arriva da un altro sito.
             back = "?" + urlencode({"torna": path + "?" + url.query}) if url.query and len(url.query) <= 300 and path.endswith(".html") and path in PROTECTED_STATIC else ""
             return self._redirect("/login.html" + back)
@@ -3391,7 +3391,7 @@ class Handler(BaseHTTPRequestHandler):
             pos_save()
         return self._json(200, [] if own else {"ok": True, "luogo": city or "%.3f, %.3f" % val[:2]})
 
-    # ---- 9.3: prova di velocita' ----
+    # ---- Prova di velocita' ----
     def _speed_info(self):
         """Chi sta guardando la pagina, se puo' fare la prova e gli ultimi risultati di tutti."""
         me = device_at(self.client_ip())
@@ -3563,12 +3563,12 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _peer_names(self):
-        """8.5.2: nomi dei dispositivi per un altro programma, con il token di sola lettura (Authorization: Bearer)."""
+        """Nomi dei dispositivi per un altro programma, con il token di sola lettura (Authorization: Bearer)."""
         if self._token_ok():
             self._json(200, {"peers": peer_names_public(), "generated": int(time.time())})
 
     def _usage_in(self):
-        """9.3: sondanet manda applicazioni e siti piu' usati di ogni dispositivo VPN, con lo stesso token con cui legge i nomi.
+        """Sondanet manda applicazioni e siti piu' usati di ogni dispositivo VPN, con lo stesso token con cui legge i nomi.
         Ogni invio sostituisce tutto quello di prima."""
         if not self._token_ok():
             return None

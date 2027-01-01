@@ -1,9 +1,9 @@
 Name:           wgdash
-Version:        10.1.0
+Version:        10.1.1
 Release:        1%{?dist}
 Summary:        Dashboard web per WireGuard (peer, statistiche, mappa, LDAP/FreeIPA)
 License:        AGPL-3.0-only AND Unlicense AND MIT AND ISC AND OFL-1.1 AND CC-BY-4.0
-URL:            https://github.com/VMarotti/wgdash
+URL:            https://github.com/VMarotti/WGdash
 Source0:        wgdash-%{version}.tar.gz
 BuildArch:      noarch
 
@@ -18,12 +18,7 @@ Requires:       logrotate
 Requires:       curl
 Requires:       gawk
 Requires:       ca-certificates
-Requires:       tar
-Requires:       gzip
 Requires(pre):  shadow-utils
-Requires(pre):  util-linux
-Requires(pre):  tar
-Requires(pre):  gzip
 Requires(post): coreutils
 %{?systemd_requires}
 # mappa e geolocalizzazione degli endpoint (EPEL): senza, la dashboard funziona ma la mappa resta vuota
@@ -38,8 +33,7 @@ La parte web gira come utente non privilegiato; solo l'helper (root) modifica
 wg0.conf, su richieste validate.
 
 Il pacchetto non tocca mai /etc/wireguard, wg-quick@wg0 ne' il firewall.
-Su un server nuovo lancia wgdash-setup. Una vecchia installazione fatta con
-l'installer .sh (/opt/wgdash) viene presa in carico senza perdere dati.
+Su un server nuovo lancia wgdash-setup.
 
 %prep
 %setup -q -n wgdash
@@ -50,14 +44,11 @@ l'installer .sh (/opt/wgdash) viene presa in carico senza perdere dati.
 %install
 install -d -m 755 %{buildroot}%{_datadir}/wgdash
 cp -a app.py wgdash-helper wgdash-names wgdash-passwd wgdash-client-update wgdash-geoip-update wgdash-setup wgdash-check \
-      checkmk-wgdash static tools README.md README.en.md SICUREZZA.md VERSION places.json lingua_en.json %{buildroot}%{_datadir}/wgdash/
+      checkmk-wgdash static README.md README.en.md SICUREZZA.md VERSION places.json lingua_en.json %{buildroot}%{_datadir}/wgdash/
 find %{buildroot}%{_datadir}/wgdash -name '__pycache__' -prune -exec rm -rf {} +
-rm -f %{buildroot}%{_datadir}/wgdash/tools/wgdash-audit.logrotate
-chmod 755 %{buildroot}%{_datadir}/wgdash/wgdash-helper %{buildroot}%{_datadir}/wgdash/checkmk-wgdash \
-          %{buildroot}%{_datadir}/wgdash/tools/reset-peers.sh
-chmod 755 %{buildroot}%{_datadir}/wgdash/app.py %{buildroot}%{_datadir}/wgdash/tools/*.py
+chmod 755 %{buildroot}%{_datadir}/wgdash/wgdash-helper %{buildroot}%{_datadir}/wgdash/checkmk-wgdash %{buildroot}%{_datadir}/wgdash/app.py
 install -d -m 755 %{buildroot}%{_sbindir}
-# i comandi stanno accanto al programma (gli strumenti di test li cercano li') e in /usr/sbin come collegamenti
+# i comandi stanno accanto al programma e in /usr/sbin come collegamenti
 for f in wgdash-names wgdash-passwd wgdash-client-update wgdash-geoip-update wgdash-setup wgdash-check; do
   chmod 755 %{buildroot}%{_datadir}/wgdash/$f
   ln -s ../share/wgdash/$f %{buildroot}%{_sbindir}/$f
@@ -65,7 +56,7 @@ done
 install -d -m 755 %{buildroot}%{_unitdir}
 install -m 644 systemd/wgdash.service systemd/wgdash-helper.service %{buildroot}%{_unitdir}/
 install -d -m 755 %{buildroot}%{_sysconfdir}/logrotate.d
-install -m 644 tools/wgdash-audit.logrotate %{buildroot}%{_sysconfdir}/logrotate.d/wgdash-audit
+install -m 644 logrotate/wgdash-audit %{buildroot}%{_sysconfdir}/logrotate.d/wgdash-audit
 install -d -m 750 %{buildroot}%{_sysconfdir}/wgdash
 install -d -m 750 %{buildroot}%{_sharedstatedir}/wgdash
 install -d -m 750 %{buildroot}%{_sharedstatedir}/wgdash/clients
@@ -75,37 +66,12 @@ install -d -m 700 %{buildroot}%{_localstatedir}/backups/wgdash
 getent group wgdash >/dev/null || groupadd --system wgdash
 getent passwd wgdash >/dev/null || useradd --system --gid wgdash --no-create-home --home-dir /nonexistent \
   --shell /usr/sbin/nologin --comment "wgdash dashboard" wgdash
-# Passaggio dall'installer .sh: prima di toccare qualsiasi file faccio una copia completa e annoto lo stato dei servizi.
-# Se la copia non riesce l'installazione si ferma qui e il sistema resta com'era.
-ST=%{_localstatedir}/lib/rpm-state/wgdash
-rm -rf "$ST"
-if [ "$1" -eq 1 ] && [ -f /opt/wgdash/app.py ]; then
-  mkdir -p "$ST" && chmod 700 "$ST"
-  for u in wgdash-helper wgdash; do
-    echo "$u $(systemctl is-active $u 2>/dev/null | head -1) $(systemctl is-enabled $u 2>/dev/null | head -1)" >> "$ST/legacy"
-  done
-  BK="/root/wgdash-backup-pre-rpm-$(date +%%Y%%m%%d-%%H%%M%%S).tar.gz"
-  L=""
-  for p in /opt/wgdash /opt/wgdash.old /etc/wgdash /etc/systemd/system/wgdash.service /etc/systemd/system/wgdash-helper.service \
-           /etc/systemd/system/wgdash.service.d /etc/systemd/system/wgdash-helper.service.d /usr/local/sbin/wgdash-helper \
-           /usr/local/sbin/wgdash-names /usr/local/sbin/wgdash-passwd /etc/logrotate.d/wgdash-audit /root/wgdash-check.sh \
-           /var/lib/wgdash-helper /etc/sysctl.d/99-wgdash-forward.conf; do
-    [ -e "$p" ] && L="$L $p"
-  done
-  if ! ( umask 077; tar czf "$BK" $L 2>/dev/null ) || ! tar tzf "$BK" >/dev/null 2>&1; then
-    rm -f "$BK"; rm -rf "$ST"
-    echo "wgdash: copia di sicurezza della vecchia installazione NON riuscita (spazio in /root?): installazione annullata, nulla e' stato modificato" >&2
-    exit 1
-  fi
-  echo "$BK" > "$ST/backup"
-  echo "wgdash: trovata l'installazione fatta con l'installer .sh ($(cat /opt/wgdash/VERSION 2>/dev/null)): copia completa in $BK"
-fi
 exit 0
 
 %post
 # registro delle modifiche: creato se manca, MAI di proprieta' del pacchetto (cosi' la rimozione non lo cancella)
 [ -e /var/log/wgdash-audit.log ] || install -m 600 -o root -g root /dev/null /var/log/wgdash-audit.log
-# permessi dei file di configurazione esistenti (come faceva l'installer): la password LDAP resta solo di root
+# permessi dei file di configurazione esistenti: la password LDAP resta solo di root
 for f in ldap.json ldap-ca.pem ldap_seen.json readtoken.json; do
   [ -f "/etc/wgdash/$f" ] && [ ! -L "/etc/wgdash/$f" ] && { chown root:wgdash "/etc/wgdash/$f"; chmod 640 "/etc/wgdash/$f"; }
 done
@@ -126,31 +92,9 @@ exit 0
 exit 0
 
 %posttrans
-ST=%{_localstatedir}/lib/rpm-state/wgdash
 say() { echo "wgdash: $*"; }
 RESTART=""
 for u in wgdash-helper wgdash; do systemctl is-active --quiet $u 2>/dev/null && RESTART="$RESTART $u"; done
-if [ -f "$ST/legacy" ]; then
-  # ---- passaggio dall'installer .sh: metto da parte (non cancello) i vecchi file che coprirebbero quelli del pacchetto
-  D=/root/wgdash-pre-rpm; [ -e "$D" ] && D="/root/wgdash-pre-rpm-$(date +%%Y%%m%%d-%%H%%M%%S)"
-  mkdir -p "$D/units" "$D/usr-local-sbin" && chmod 700 "$D"
-  for f in wgdash.service wgdash-helper.service; do
-    for w in /etc/systemd/system/*.wants/$f; do [ -L "$w" ] && rm -f "$w"; done
-    [ -e /etc/systemd/system/$f ] && mv -f /etc/systemd/system/$f "$D/units/"
-  done
-  for f in wgdash-helper wgdash-names wgdash-passwd; do [ -e /usr/local/sbin/$f ] && mv -f /usr/local/sbin/$f "$D/usr-local-sbin/"; done
-  [ -d /opt/wgdash ] && mv -f /opt/wgdash "$D/opt-wgdash"
-  [ -d /opt/wgdash.old ] && mv -f /opt/wgdash.old "$D/opt-wgdash.old"
-  [ -f /root/wgdash-check.sh ] && mv -f /root/wgdash-check.sh "$D/"
-  systemctl daemon-reload >/dev/null 2>&1 || :
-  RESTART=""
-  while read -r u act ena; do
-    case "$ena" in enabled) systemctl enable $u.service >/dev/null 2>&1 || say "ATTENZIONE: systemctl enable $u non riuscito";; esac
-    [ "$act" = active ] && RESTART="$RESTART $u"
-  done < "$ST/legacy"
-  say "vecchi file dell'installer .sh spostati in $D (copia completa in $(cat "$ST/backup" 2>/dev/null))"
-fi
-rm -rf "$ST"
 [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || :
 if [ -n "$RESTART" ]; then
   [ -f /etc/wireguard/wg0.conf ] && %{_sbindir}/wgdash-names >/dev/null 2>&1 || :
@@ -188,7 +132,6 @@ exit 0
 %{_datadir}/wgdash/wgdash-setup
 %{_datadir}/wgdash/wgdash-check
 %{_datadir}/wgdash/static
-%{_datadir}/wgdash/tools
 %{_datadir}/wgdash/README.md
 %{_datadir}/wgdash/README.en.md
 %{_datadir}/wgdash/lingua_en.json
@@ -211,5 +154,11 @@ exit 0
 %dir %attr(0700,root,root) %{_localstatedir}/backups/wgdash
 
 %changelog
+* Fri Jan 01 2027 VMarotti <248012666+VMarotti@users.noreply.github.com> - 10.1.1-1
+- Pacchetto ripulito: niente strumenti di prova sul server, niente codice per le vecchie installazioni.
+- Clean package: no test tools on the server, no code for old installations.
+- Corretto: dopo «Nuovo QR» la scheda del dispositivo a volte tornava all'elenco.
+- Fixed: after "New QR" the device page sometimes went back to the list.
+
 * Tue Dec 29 2026 VMarotti <248012666+VMarotti@users.noreply.github.com> - 10.1.0-1
 - Prima versione pubblica / First public release.

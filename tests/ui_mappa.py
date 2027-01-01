@@ -1,4 +1,4 @@
-"""ui_scene.py BASE UTENTE PASSWORD CARTELLA - Panoramica sul programma installato, con dispositivi di esempio messi al posto di /api/state:
+"""ui_mappa.py BASE UTENTE PASSWORD CARTELLA - Panoramica sul programma installato, con dispositivi di esempio messi al posto di /api/state:
 eventi dal vivo, collegamento dall'estero, molti dispositivi, nome ostile, browser senza WebGL, scadenza della sessione."""
 import os, copy, sys, time
 from playwright.sync_api import sync_playwright

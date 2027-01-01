@@ -1,5 +1,5 @@
 """Corpi ostili e casi limite di POST /api/v1/posizione: lancia il programma installato con un wg0.conf finto e un proxy fidato in locale."""
-import http.client, json, os, re, subprocess, sys, tempfile, time
+import http.client, json, os, subprocess, sys, tempfile, time
 D = tempfile.mkdtemp(); PORT = 8093
 os.makedirs(D + "/state")
 json.dump({}, open(D + "/users.json", "w"))
@@ -10,7 +10,7 @@ open(fake, "w").write("#!/usr/bin/env python3\nimport sys\nK=%r\ns=sys.argv[3] i
 os.chmod(fake, 0o755)
 env = dict(os.environ, WGDASH_WG=fake, WGDASH_STATE=D + "/state", WGDASH_USERS=D + "/users.json", WGDASH_NAMES=D + "/names.json", WGDASH_PORT=str(PORT), WGDASH_HOST="127.0.0.1", WGDASH_DIRECT_WG="1",
            WGDASH_TRUSTED_PROXIES="127.0.0.1", WGDASH_SOCK=D + "/no.sock")
-app = subprocess.Popen(["python3", "-I", "/usr/share/wgdash/app.py"], env=env, stdout=open(D + "/log", "w"), stderr=subprocess.STDOUT)
+app = subprocess.Popen(["python3", "-I", os.path.join(sys.argv[1] if len(sys.argv) > 1 else "/usr/share/wgdash", "app.py")], env=env, stdout=open(D + "/log", "w"), stderr=subprocess.STDOUT)
 ok = bad = 0
 def chk(n, c, d=""):
     global ok, bad

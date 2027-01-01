@@ -4,8 +4,8 @@
 NON e' un server LDAP vero: capisce solo bind semplice, ricerca (uguaglianza / presenza / AND / OR / NOT), StartTLS e
 unbind, e conosce gli utenti e i gruppi del file JSON. Serve a provare la configurazione e ai test di sicurezza.
 
-  python3 tools/ldap_testserver.py --data dati.json --cert server.pem --key server.key --port 6360            (LDAPS)
-  python3 tools/ldap_testserver.py --data dati.json --cert server.pem --key server.key --port 3890 --starttls   (ldap:// + StartTLS)
+  python3 tests/ldap_testserver.py --data dati.json --cert server.pem --key server.key --port 6360            (LDAPS)
+  python3 tests/ldap_testserver.py --data dati.json --cert server.pem --key server.key --port 3890 --starttls   (ldap:// + StartTLS)
   opzioni di prova ostili:  --evil huge|garbage|hang|anonok|slow
 
 Formato di dati.json:
@@ -15,11 +15,8 @@ Formato di dati.json:
 """
 import argparse
 import json
-import socket
 import socketserver
 import ssl
-import sys
-import threading
 import time
 
 

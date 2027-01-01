@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Difetti corretti nella 9.2.0, uno per uno, sul codice vero: python3 t_difetti.py CARTELLA_PROGRAMMA
-Sulla 9.1.0 devono fallire (cosi' si sa che la prova li vede davvero), sulla 9.2.0 devono passare tutti."""
+"""Difetti gia' corretti, uno per uno, sul codice vero: non devono tornare: python3 t_regressioni.py CARTELLA_PROGRAMMA"""
 import gzip, importlib.machinery, importlib.util, json, os, shutil, socket, sys, tempfile, threading, time
 src = os.path.abspath(sys.argv[1]); T = tempfile.mkdtemp(prefix="difetti-"); J = lambda *a: os.path.join(T, *a)
 os.environ["TZ"] = "Europe/Rome"; time.tzset()

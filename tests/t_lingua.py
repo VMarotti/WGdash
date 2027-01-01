@@ -169,7 +169,7 @@ def parole():
     r += [post("/api/server/unlock", {"confirm": x}, "en")[0] for x in ("unlock", " UNLOCK", "ROTATE", "RUOTA", "", None, 5, ["UNLOCK"])]; return r == [200] * 4 + [400] * 8, r
 prova("conferme: UNLOCK e SBLOCCO valgono in tutte e due le lingue, il resto no", parole)
 def ruota():
-    k = lambda: it("/api/server")[1].get("public_key") or it("/api/client-config")[1].get("server_public_key"); post("/api/server/unlock", {"confirm": "UNLOCK"}, "en"); a = post("/api/server/rotate-key", {"confirm": "ruota"}, "en")[0]; c = post("/api/server/rotate-key", {"confirm": "ROTATE"}, "en"); post("/api/server/lock", {}); return a == 400 and c[0] == 200, (a, c)
+    post("/api/server/unlock", {"confirm": "UNLOCK"}, "en"); a = post("/api/server/rotate-key", {"confirm": "ruota"}, "en")[0]; c = post("/api/server/rotate-key", {"confirm": "ROTATE"}, "en"); post("/api/server/lock", {}); return a == 400 and c[0] == 200, (a, c)
 prova("chiave del server: ROTATE basta", ruota)
 def nomi():
     k = subprocess.run("wg genkey | wg pubkey", shell=True, capture_output=True, text=True).stdout.strip(); n = "errore"; s, r = post("/api/peers/add", {"name": n, "public_key": k, "preshared_key": subprocess.run(["wg", "genpsk"], capture_output=True, text=True).stdout.strip(), "ip": "10.0.0.7"}, "en"); assert s == 200, (s, r, k); time.sleep(1.2)

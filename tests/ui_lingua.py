@@ -1,7 +1,6 @@
-"""ui_lingua.py BASE UTENTE PASSWORD [filtro,filtro] - italiano o inglese (10.1) nel browser vero: interruttore in ogni posto, pagine gia' in memoria,
+"""ui_lingua.py BASE UTENTE PASSWORD [filtro,filtro] - italiano o inglese nel browser vero: interruttore in ogni posto, pagine gia' in memoria,
 tasto Indietro, due schede, niente italiano rimasto, niente testo tagliato o fuori schermo, conferme ed errori."""
 import os, json, re, sys, time
-from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright
 B, USER, PW = sys.argv[1:4]; SOLO = sys.argv[4].split(",") if len(sys.argv) > 4 else [""]; RES = []; ERR = []
 def prova(n, fn):

@@ -2,7 +2,7 @@
 # wgdash-check - controllo di stato di wgdash installato dal pacchetto RPM (SOLA LETTURA: non modifica e non cancella nulla).
 #
 # Sul server:   wgdash-check
-# Controlla servizi, wg0, dashboard, file del pacchetto (rpm -V), permessi, dati e residui delle vecchie installazioni .sh.
+# Controlla servizi, wg0, dashboard, file del pacchetto (rpm -V), permessi e dati.
 # Esce con codice 0 se non ci sono errori, 1 se ce n'e' almeno uno (avvisi esclusi).
 
 OKC=0; WARNC=0; FAILC=0
@@ -48,11 +48,11 @@ if rpm -q wgdash >/dev/null 2>&1; then
   [ -z "$v" ] && ok "tutti i file del pacchetto coincidono (rpm -V)" || { fail "file del pacchetto modificati (rpm -V wgdash):"; echo "$v" | head -10 | sed 's/^/         /'; }
 else fail "il pacchetto wgdash non e' installato (rpm -q wgdash)"; fi
 for f in wgdash.service wgdash-helper.service; do
-  [ -e /etc/systemd/system/$f ] && fail "/etc/systemd/system/$f copre la unit del pacchetto (resto del vecchio installer?): spostala via e lancia systemctl daemon-reload"
+  [ -e /etc/systemd/system/$f ] && fail "/etc/systemd/system/$f copre la unit del pacchetto: spostala via e lancia systemctl daemon-reload"
   fp=$(systemctl show ${f%.service} -p FragmentPath --value 2>/dev/null)
   [ "$fp" = /usr/lib/systemd/system/$f ] && ok "unit $f dal pacchetto" || warn "unit $f caricata da ${fp:-?}"
 done
-for s in /usr/local/sbin/wgdash-*; do [ -e "$s" ] && fail "$s (vecchio installer) viene prima di /usr/sbin nel PATH: rimuovilo"; done
+for s in /usr/local/sbin/wgdash-*; do [ -e "$s" ] && fail "$s viene prima di /usr/sbin nel PATH: rimuovilo"; done
 a=$(rpm -q --qf '%{INSTALLTIME}' wgdash 2>/dev/null)
 s=$(date -d "$(systemctl show wgdash-helper -p ActiveEnterTimestamp --value)" +%s 2>/dev/null)
 [ -n "$s" ] && [ -n "$a" ] && [ "$s" -lt "$a" ] && warn "l'helper e' partito PRIMA dell'installazione del pacchetto: riavvialo (systemctl restart wgdash-helper)"
@@ -99,28 +99,15 @@ n=$(journalctl -u wgdash --since '-1h' --no-pager -q 2>/dev/null | grep -ci 'tra
 [ -f /var/log/wgdash-audit.log ] && ok "registro audit presente ($(du -h /var/log/wgdash-audit.log | cut -f1))" || warn "registro audit assente"
 [ -f /etc/logrotate.d/wgdash-audit ] && ok "rotazione del registro audit configurata" || warn "logrotate del registro audit mancante"
 
-sec "6. File vecchi o da rimuovere (nessuno viene cancellato)"
-for d in /opt/wgdash /opt/wgdash.old; do [ -d "$d" ] && { warn "$d: resto del vecchio installer .sh (il pacchetto usa /usr/share/wgdash)"; CLEAN+=("rm -rf $d"); }; done
+sec "6. Copie e residui (nessuno viene cancellato)"
 while read -r f; do warn "residuo in /usr/share/wgdash: $f"; done < <(find /usr/share/wgdash \( -name __pycache__ -o -name '*.orig' -o -name '*.bak' -o -name '*~' -o -name '*.rpmnew' -o -name '*.rpmsave' \) 2>/dev/null | head -5)
-while read -r f; do
-  [ -f "$f" ] && { warn "pacchetto/backup in /root: $f ($(du -h "$f" | cut -f1))"; CLEAN+=("rm -f $f"); }
-done < <(ls -d /root/wgdash*.tar.gz /root/wgdash*.tgz /root/wgdash-split* /root/wgdash*.zip 2>/dev/null | sort -u)
-for d in /root/wgdash* /root/wireguard* ; do [ -d "$d" ] && { warn "cartella in /root: $d"; CLEAN+=("rm -rf $d"); }; done
-n=$(ls /var/backups/wgdash 2>/dev/null | wc -l)
+n=$(find /var/backups/wgdash -type f 2>/dev/null | wc -l)
 if [ "$n" -gt 0 ]; then
   old=$(find /var/backups/wgdash -type f -mtime +30 2>/dev/null | wc -l)
   warn "/var/backups/wgdash: $n backup di wg0.conf ($(du -sh /var/backups/wgdash | cut -f1)), $old piu' vecchi di 30 giorni - contengono le chiavi private"
   [ "$old" -gt 0 ] && CLEAN+=("find /var/backups/wgdash -type f -mtime +30 -delete")
 else ok "nessun backup di wg0.conf accumulato"; fi
-for f in /etc/wireguard/*.bak /etc/wireguard/*.old /etc/wireguard/*~ /etc/wireguard/*.orig /etc/wireguard/*.save /etc/wgdash/*.bak /etc/wgdash/*.old /etc/wgdash/*.tmp; do
-  [ -e "$f" ] && { warn "residuo di configurazione: $f"; CLEAN+=("rm -f $f"); }
-done
-for f in /etc/wireguard/*; do case "$f" in /etc/wireguard/wg0.conf) ;; *) [ -e "$f" ] && warn "altro file in /etc/wireguard: $f (chiavi vecchie?)";; esac; done
-while read -r f; do warn "in /tmp: $f"; done < <(ls -d /tmp/wgdash* /tmp/*.tar.gz /var/tmp/wgdash* 2>/dev/null)
-while read -r f; do warn "unit/risorsa extra: $f"; done < <(ls -d /etc/systemd/system/wgdash* /etc/systemd/system/wireguard-ui* 2>/dev/null | grep -v -E 'wgdash(-helper)?\.service\.d$')
 for d in /etc/systemd/system/wgdash.service.d /etc/systemd/system/wgdash-helper.service.d; do [ -d $d ] && echo "  [info] drop-in presenti in $d: $(ls $d | tr '\n' ' ')"; done
-while read -r f; do warn "cronologia comandi: $f (puo' contenere password o chiavi digitate in chiaro)"; CLEAN+=("history -c; : > $f"); done < <(find /root /home -maxdepth 2 -name '.*_history' -size +0 2>/dev/null)
-{ [ -d /var/lib/wireguard-ui ] || [ -d /opt/wireguard-ui ]; } && warn "resti di wireguard-ui trovati (/var/lib o /opt)"
 
 sec "7. Sistema"
 echo "  utenti con shell di login:"; awk -F: '($3==0||$3>=1000)&&$7!~/nologin|false/{print "     "$1" (uid "$3", "$7")"}' /etc/passwd

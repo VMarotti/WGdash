@@ -1,5 +1,5 @@
-"""ui_difetti.py BASE UTENTE PASSWORD - difetti dell'interfaccia corretti nella 9.2.0, uno per uno, nel browser vero.
-Serve un programma con almeno due dispositivi. Sulla 9.1.0 queste prove devono fallire."""
+"""ui_regressioni.py BASE UTENTE PASSWORD - difetti dell'interfaccia gia' corretti, uno per uno, nel browser vero: non devono tornare.
+Serve un programma con almeno due dispositivi."""
 import os, json, re, sys, time
 from playwright.sync_api import sync_playwright
 B, USER, PW = sys.argv[1:4]; SOLO = sys.argv[4] if len(sys.argv) > 4 else ""; RES = []
@@ -38,6 +38,13 @@ with sync_playwright() as p:
         g.wait_for_timeout(2500); r = g.inner_text("#hName"), g.url[len(B):]; vecchio = altro["id"]; g.goto(B + "/host.html?id=" + api("/api/state")["peers"][1]["id"]); g.context.close()
         return r[0] == nome and r[1].startswith("/host.html") and vecchio not in r[1], (nome, t, r)
     prova("nuova chiave dalla scheda: la scheda resta su quel dispositivo", chiave)
+
+    def doppia():       # due letture insieme ricevono "non c'e'" subito dopo il cambio di chiave
+        g = page(); g.goto(B + "/host.html?id=" + primo["id"]); g.wait_for_timeout(1500); nome = g.inner_text("#hName"); n = []
+        def r(route): n.append(1); route.fulfill(status=404, json={"error": "x"}) if len(n) < 3 else route.continue_()
+        g.route("**/api/peer?*", r); g.evaluate("() => { poll(); poll(); }"); g.wait_for_timeout(4500); u = g.url[len(B):]
+        ora = g.inner_text("#hName") if u.startswith("/host.html") else ""; g.context.close(); return ora == nome, (u, ora, nome)
+    prova("nuova chiave, due letture insieme: la scheda non torna all'elenco", doppia)
 
     riga = lambda i: {"time": "2026-12-%02d 10:%02d:00" % (24 - i // 400, i % 60), "actor": "admin", "action": ["login_ok", "set_peer_ip", "idle_logout", "offsite_copy"][i % 4], "detail": "riga %d" % i}
     def registro(g):
@@ -93,7 +100,7 @@ with sync_playwright() as p:
         return z[0] > a[0] and z[1] > a[1] and u.endswith("/map.html"), (a, z, u)
     prova("mappa: trascinando da un disegno la mappa si sposta e non si apre niente", mano)
     def clic():
-        g = page(); m = api("/api/map"); su_mappa(g)
+        g = page(); su_mappa(g)
         if not g.locator("#map .map-fig.go").count(): return True
         sel = "#map .map-fig.go"; n = g.locator(sel).first.get_attribute("aria-label"); x, y = centro(g, sel + " image"); g.mouse.click(x, y); g.wait_for_timeout(1500); u, q = g.url, g.locator("#curSearch").count() and g.input_value("#curSearch"); g.context.close(); return "/host.html?id=" in u or bool(q), (n, u, q)
     prova("mappa: il clic su un dispositivo apre la sua scheda", clic)

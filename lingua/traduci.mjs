@@ -1,9 +1,9 @@
-/* Lingua dell'interfaccia (6.0). I file di static/ restano scritti in italiano; questo programma ne ricava le copie inglesi in
-   static/en/ con il dizionario tools/dizionario.json. Si usa solo quando si prepara una versione: il pacchetto contiene gia' le copie.
+/* Lingua dell'interfaccia. I file di static/ restano scritti in italiano; questo programma ne ricava le copie inglesi in
+   static/en/ con il dizionario lingua/dizionario.json. Si usa solo quando si prepara una versione: il pacchetto contiene gia' le copie.
 
-     node tools/traduci.mjs estrai [file]     le frasi che non hanno ancora una traduzione
-     node tools/traduci.mjs genera            scrive static/en/
-     node tools/traduci.mjs controlla         dice se static/en/ e' aggiornata e se manca qualcosa
+     node lingua/traduci.mjs estrai [file]     le frasi che non hanno ancora una traduzione
+     node lingua/traduci.mjs genera            scrive static/en/
+     node lingua/traduci.mjs controlla         dice se static/en/ e' aggiornata e se manca qualcosa
 
    Serve il modulo acorn (npm i acorn acorn-walk), cercato anche in ACORN=/cartella/node_modules.
 
@@ -15,14 +15,14 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
-const QUI = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(QUI, "../../wgdash");
+const QUI = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(QUI, "../wgdash");
 const req = createRequire(path.join(process.env.ACORN || path.join(QUI, "node_modules"), "x.js"));
 const acorn = req("acorn");
 const STATIC = path.join(ROOT, "static"), OUT = path.join(STATIC, "en"), DICT = path.join(QUI, "dizionario.json");
 const SKIP = new Set([]);
 const dict = fs.existsSync(DICT) ? JSON.parse(fs.readFileSync(DICT, "utf8")) : { frasi: {}, uguali: [], file: {} };
 const same = new Set(dict.uguali);
-/* tools/dizionario.json: "frasi" {italiano: inglese} per tutti i file; "uguali" quelle che restano come sono; "file" {nome: {it: en}} per
+/* lingua/dizionario.json: "frasi" {italiano: inglese} per tutti i file; "uguali" quelle che restano come sono; "file" {nome: {it: en}} per
    le parole che altrove sono codice; "posti" [{file, nel, frasi}] per una parola che nello stesso file e' sia codice sia testo ("nel" e' il
    pezzo di sorgente in cui e' testo, e ci deve essere una volta sola) */
 

@@ -19,7 +19,7 @@ The dashboard cannot read the private key of the server, nor change the peers by
 
 | Path | Content |
 |---|---|
-| `/usr/share/wgdash/` | the program (RPM package `wgdash`): `app.py`, `wgdash-helper`, the commands, `static/` (pages, the English ones in `static/en/`), `lingua_en.json` (English messages), `tools/`, this README, `SICUREZZA.md`, `VERSION` |
+| `/usr/share/wgdash/` | the program (RPM package `wgdash`): `app.py`, `wgdash-helper`, the commands, `static/` (pages, the English ones in `static/en/`), `lingua_en.json` (English messages), this README, `SICUREZZA.md`, `VERSION` |
 | `/usr/sbin/` | links to the commands: `wgdash-setup`, `wgdash-check`, `wgdash-passwd`, `wgdash-names`, `wgdash-client-update`, `wgdash-geoip-update` |
 | `/usr/lib/systemd/system/wgdash.service`, `wgdash-helper.service` | the units (do not change them: an update rewrites them) |
 | `/etc/systemd/system/wgdash.service.d/override.conf` | **address, port and interface of the dashboard** (it survives updates) |
@@ -40,9 +40,7 @@ The dashboard cannot read the private key of the server, nor change the peers by
 | `/var/log/wgdash-audit.log` | log of all the changes (who, what, when; no secret) |
 | `/run/wgdash/helper.sock` | socket between dashboard and helper |
 | `/usr/sbin/wgdash-check` | status check of the installation (read-only) |
-| `/root/wgdash-backup-*.tar.gz` | copies made before moving from the `.sh` installer to the RPM package (and from the old installers) |
-| `/root/wgdash-pre-rpm/` | the old `.sh` installation set aside by the RPM package (it can be deleted after the checks) |
-| `/etc/sysctl.d/99-wgdash-forward.conf` | IPv4 forwarding (only if it was created by `wgdash-setup` or the old installer) |
+| `/etc/sysctl.d/99-wgdash-forward.conf` | IPv4 forwarding (only if it was created by `wgdash-setup`) |
 
 ## Where the keys are
 
@@ -88,7 +86,7 @@ journalctl -u wgdash -u wgdash-helper -n 50 --no-pager
 
 The commands and the system logs are in Italian only.
 
-## Language (v10.1)
+## Language
 
 - The choice **Italiano / English** is at the bottom of the menu (on the phone, in the menu “More”), in the sign-in page and in the
   quick search (Ctrl K). It applies to the browser you are using: the others do not change. The starting language is Italian.
@@ -97,8 +95,8 @@ The commands and the system logs are in Italian only.
   log is always written in Italian. For this reason the search in the Log looks for the words written in the file.
 - To unlock the server settings the English page asks for the word `UNLOCK`, to rotate the key `ROTATE`; the Italian ones
   (`SBLOCCO` and `RUOTA`) are always accepted too.
-- The answers for other programs (`/api/v1/...`, Checkmk, sondanet) are always in Italian, the same as before.
-- The choice is in the cookie `wgdash-lang`. Earlier versions ignore it: going back with `dnf downgrade` loses nothing.
+- The answers for other programs (`/api/v1/...`, Checkmk, sondanet) are always in Italian.
+- The choice is in the cookie `wgdash-lang`.
 
 ## LDAP / FreeIPA sign-in
 
@@ -120,9 +118,9 @@ button “Test the configuration”.
 - The users are managed in the directory: the Account page shows a read-only list (members of the group and last sign-in). The LDAP
   user name must have only letters, numbers, `.` `_` `-`.
 - **Recovery if you get locked out**: as root, `wgdash-passwd --ldap-off`.
-- Test without a real directory: `tools/ldap_testserver.py` (fake LDAP server with TLS) and `tools/pentest_ldap.py`.
+- Test without a real directory: the source has `tests/ldap_testserver.py` (fake LDAP server with TLS) and `tests/pentest_ldap.py`.
 
-## Copies to the NAS and log via syslog (v8.5)
+## Copies to the NAS and log via syslog
 
 From **Settings → Copies and log** (the confirmation password is needed):
 
@@ -138,7 +136,7 @@ From **Settings → Copies and log** (the confirmation password is needed):
 - **Warning:** `wg0.conf` contains the private key of the server and the preshared keys: limit access to the folder of the NAS. If the
   NAS uses “root squash” the 0600 permissions may be ignored: the protection is the one of the folder.
 
-## Automatic sign-out for inactivity (v8.5.1)
+## Automatic sign-out for inactivity
 
 In **Settings → Sign-in → Automatic sign-out** you choose after how long without use the session closes (5, 15, 30 minutes, 1, 2, 4, 8
 or 12 hours; default **1 hour**). Only real use counts (clicks, keys, taps, mouse movement): the automatic update of the pages does not
@@ -146,7 +144,7 @@ keep the session alive. One minute before, a discreet notice appears with “Sta
 sessions, LDAP users and emergency user included (for LDAP users the absolute limit of 4 hours also applies). The sign-outs for
 inactivity are in the log (`idle_logout`).
 
-## Device names for other programs (v8.5.2)
+## Device names for other programs
 
 A monitoring program (for example a network probe) can read **name, VPN address and suspended state** of the devices with a read-only
 token. You create it in **Settings > Other programs**: choose from which addresses it is accepted (recommended: only the IP of the
@@ -155,7 +153,7 @@ header `Authorization: Bearer <token>` and receives `{"peers": [{"name": "...", 
 The token opens no other page or API and allows no changes; there is only one (creating a new one replaces the old one) and it is
 revoked from the same page. Only its SHA-256 fingerprint stays on the server, in `/etc/wgdash/readtoken.json`.
 
-## Link to Sondanet (v9.1)
+## Link to Sondanet
 
 In **Settings > Other programs > Link to Sondanet** you write the address of Sondanet as you open it in the browser (for example
 `https://192.168.1.20:8443`) and save it with the password. From then on every device page has the button **Open Sondanet**, which opens
@@ -164,7 +162,7 @@ and, for several devices together, in the list. Empty field = no button. The oth
 device with that VPN address: it is the link used by Sondanet (5.4 or later). Each program asks for its own sign-in; after signing in
 you land on the page you asked for. The address is in `/etc/wgdash/settings.json` (`sondanet_url`).
 
-## History, log and power failures (v9.2)
+## History, log and power failures
 
 - Configuration, settings and history are flushed to disk (`fsync`) before replacing the previous file: after a sudden power-off you
   find either the old version or the new one, never an empty file.
@@ -174,7 +172,7 @@ you land on the page you asked for. The address is in `/etc/wgdash/settings.json
   found, not only the first page.
 - VPN turned off for a time: if turning it back on fails when the time is up, it tries again every 5 seconds until `wg0` restarts.
 
-## Rings, speed, apps and sites (v9.3)
+## Rings, speed, apps and sites
 
 - **Rings.** Overview, Statistics and wall mode show processor, memory and disk of this server, read from `/proc`, with the curve of the
   last 24 hours (`system.json`, one value per minute).
@@ -191,7 +189,7 @@ you land on the page you asked for. The address is in `/etc/wgdash/settings.json
   one completely; at most 100 devices and 256 KB. After one hour the page says that the data is old, after 48 hours it hides it.
 - **Periods.** All the pies follow the chosen period (24 hours, 7 days, 30 days, all) and change at once.
 
-## The dashboard (v10.0)
+## The dashboard
 
 WGDASH tells **who is connected and how they are doing**; what a device did on the network is told by Sondanet, one click away.
 
@@ -210,7 +208,7 @@ WGDASH tells **who is connected and how they are doing**; what a device did on t
   device has been silent for more than 15 minutes.
 - **Colours.** Midnight blue and graphite; green only means “connected”. The light and dark themes follow the computer or your choice.
 
-## Position and maps (v8.8 - v9.0)
+## Position and maps
 
 - **3D map**: Italy seen from the satellite, with the real relief. The server is fixed in **Rome** (to move it: `WGDASH_HOME_LAT`,
   `WGDASH_HOME_LON`, `WGDASH_HOME_NAME` in the drop-in of `wgdash.service`). If a device connects **from abroad** the view switches to the
@@ -262,12 +260,7 @@ then `systemctl restart wgdash`. If you put it behind HTTPS (Nginx) also add `En
   missing, firewall, start). The package alone does not start anything on a new server.
 - **Update**: `dnf upgrade ./wgdash-VERSION.noarch.rpm`. It keeps users, history, settings, address and port of the dashboard and never
   changes `wg0.conf` or the interface `wg0`: only `wgdash-helper` and `wgdash` are restarted.
-- **From the `.sh` installer to the RPM package**: `dnf install ./wgdash-VERSION.noarch.rpm`. The package recognises the old installation in
-  `/opt/wgdash`, makes a copy of it in `/root/wgdash-backup-pre-rpm-*.tar.gz`, moves the old files to `/root/wgdash-pre-rpm/`, enables the
-  units of the package and restarts the dashboard. `wg0` is not touched.
 - **Go back** to an earlier RPM version: `dnf downgrade ./wgdash-OLD.noarch.rpm`. Data and settings stay.
-- **Go back to the `.sh` installer**: `dnf remove wgdash`, then run the previous `.sh` installer: it finds users and settings again
-  (removing the package never deletes `/etc/wgdash`, `/var/lib/wgdash`, the log and `wg0.conf`).
 - **Uninstall**: `dnf remove wgdash` stops and removes only the dashboard. `/etc/wgdash`, `/var/lib/wgdash`, `/var/lib/wgdash-helper`,
   `/var/backups/wgdash`, `/var/log/wgdash-audit.log`, the drop-in in `/etc/systemd/system/wgdash.service.d/` and the user `wgdash` stay:
   delete them by hand if you no longer need them. WireGuard and `wg0.conf` are not touched.

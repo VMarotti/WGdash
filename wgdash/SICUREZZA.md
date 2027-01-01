@@ -25,7 +25,7 @@ sessione + header anti-CSRF + password di conferma.
   web non scrive `users.json`); ogni operazione richiede la password dell'utente collegato, le sessioni dell'utente
   interessato vengono chiuse, non si puo' eliminare se stessi ne' l'ultimo utente. Le nuove password viaggiano in un
   campo distinto da quello di conferma.
-- **Blocco delle impostazioni del server (v8.0).** Endpoint, porta, MTU, keepalive, rete della VPN e chiave del server
+- **Blocco delle impostazioni del server.** Endpoint, porta, MTU, keepalive, rete della VPN e chiave del server
   si possono impostare solo finche' non esiste nessun dispositivo. Appena ne esiste uno (anche sospeso) l'helper rifiuta
   ogni modifica (`set_server`, `rotate_server_key`, `set_subnet`, `set_settings` con endpoint/MTU/keepalive) e il
   ripristino di un backup che cambierebbe quei valori (`backup_restore` confronta i parametri del server). Si sbloccano
@@ -36,7 +36,7 @@ sessione + header anti-CSRF + password di conferma.
   commenti) e i peer realmente attivi in `wg show`. Unica eccezione, che non tocca `wg0.conf`: l'endpoint pubblico si
   puo' indicare una volta se e' ancora vuoto (server preesistente). Disabilitare un campo nell'interfaccia e' solo
   comodita': il rifiuto avviene comunque lato helper, anche con richieste costruite a mano.
-- **Sblocco protetto (v8.2).** Con dei dispositivi presenti i parametri del server restano bloccati, ma un amministratore
+- **Sblocco protetto.** Con dei dispositivi presenti i parametri del server restano bloccati, ma un amministratore
   puo' aprire una *finestra di sblocco*: serve la sessione, l'header anti-CSRF, la password di conferma (con limite di
   tentativi) e la parola esatta `SBLOCCO` (maiuscole, nessuno spazio). La finestra vive solo in memoria dell'helper e
   dura `WGDASH_UNLOCK_SECONDS` (predefinito 600 s, limitato tra 30 e 3600); un riavvio dell'helper la chiude. Si chiude da
@@ -45,30 +45,20 @@ sessione + header anti-CSRF + password di conferma.
   la **rete della VPN (Address) resta bloccata** finche' esiste un dispositivo (`set_subnet` richiede zero peer), e
   `settings/save` continua a rifiutare endpoint/MTU/keepalive. Ogni sblocco, richiusura e modifica fatta con sblocco
   e' nel registro di audit ("unlock_server", "lock_server", "(con sblocco)").
-- **Installer (v8.3).** Script unico autoestraente: il payload e' verificato con SHA-256 prima dell'estrazione, il
-  pacchetto e' marcato Debian o AlmaLinux 9 e si rifiuta di girare sull'altra famiglia, fa un backup della
-  configurazione precedente, conserva indirizzo e porta di ascolto (drop-in systemd) e non lascia segreti nell'output.
-  **Se WireGuard e `wg0.conf` esistono non li modifica mai** (nemmeno un valore); se mancano installa `wireguard-tools`
-  e crea un `wg0.conf` temporaneo con valori casuali (chiave, porta, rete) che a fine installazione viene riportato allo
-  stato iniziale con una chiave nuova, senza peer. Su una nuova installazione il primo utente della dashboard e'
-  obbligatorio e si crea dalla riga di comando: nome e password si chiedono sul terminale (password mai in `argv`: arriva
-  a `wgdash-passwd --stdin` da una pipe; senza terminale si usa la variabile `WGDASH_ADMIN_PASSWORD`, rimossa
-  dall'ambiente subito dopo la lettura). Senza terminale e senza variabile l'installer si ferma PRIMA di toccare il sistema.
-- **Pacchetto RPM (v8.6).** Da AlmaLinux 10 wgdash si distribuisce come RPM `noarch`: i file del programma sono di
+- **Pacchetto RPM.** wgdash si distribuisce come RPM `noarch`: i file del programma sono di
   `root` e verificabili con `rpm -V wgdash`, i comandi stanno in `/usr/sbin`, le unit in `/usr/lib/systemd/system`.
   Gli script del pacchetto **non toccano mai** `/etc/wireguard`, `wg-quick@wg0`, l'interfaccia `wg0` ne' il firewall:
   all'aggiornamento riavviano solo `wgdash-helper` e `wgdash`. La rimozione ferma solo la dashboard e non cancella dati,
-  utenti, registro o backup (nessun file di dati appartiene al pacchetto, nemmeno come `%ghost`). Il passaggio
-  dall'installer `.sh` fa prima una copia completa (0600) in `/root` e mette da parte, senza cancellarli, i vecchi file
-  di `/opt/wgdash`, `/usr/local/sbin` e le vecchie unit in `/etc/systemd/system`. Su un server nuovo il pacchetto non
-  avvia nulla: il primo utente e la configurazione si fanno con `wgdash-setup`, che ha le stesse protezioni del vecchio
-  installer (password mai in `argv`, `wg0.conf` esistente mai modificato).
-- **Rete della VPN e limite dei dispositivi (v8.3).** Si indica la rete (es. `10.0.0.0/24`): il server prende sempre il
+  utenti, registro o backup (nessun file di dati appartiene al pacchetto, nemmeno come `%ghost`).
+  Su un server nuovo il pacchetto non
+  avvia nulla: il primo utente e la configurazione si fanno con `wgdash-setup`, con la password mai in `argv` e
+  un `wg0.conf` esistente mai modificato.
+- **Rete della VPN e limite dei dispositivi.** Si indica la rete (es. `10.0.0.0/24`): il server prende sempre il
   primo indirizzo utile (`10.0.0.1`), i bit di host eventualmente scritti sono ignorati. I dispositivi possibili sono
   gli indirizzi della rete meno rete, broadcast e server (`/28` = 13, `/24` = 253): il limite e' applicato dall'helper
   in `add_peer` (i sospesi contano), non solo dall'interfaccia, e la fuzz-verifica controlla a ogni operazione che
   `wg0.conf` non superi il tetto e che nessun dispositivo abbia l'indirizzo di rete, il broadcast o quello del server.
-- **README (v8.3).** `/api/readme` serve `README.md` dalla cartella del programma solo con sessione valida (come ogni
+- **README.** `/api/readme` serve `README.md` dalla cartella del programma solo con sessione valida (come ogni
   altra API), con `Content-Disposition: attachment`, `nosniff`, nessuna cache; il percorso e' fisso, quindi nessuna
   query o percorso puo' farlo puntare ad altri file. Contiene solo percorsi, mai segreti.
 - I valori che ogni client eredita dal server (MTU, keepalive, endpoint) non sono piu' impostazioni dei nuovi peer: il
@@ -87,7 +77,7 @@ sessione + header anti-CSRF + password di conferma.
   controllano con lo SHA-256 mostrato accanto al link.
 - File di configurazione generati nel browser (`.conf`/QR): ogni valore ricevuto dal server viene riverificato.
 
-- **Accesso LDAP (v8.4).** Il client LDAP e' nell'helper (root), non nella dashboard, ed e' scritto con la sola libreria
+- **Accesso LDAP.** Il client LDAP e' nell'helper (root), non nella dashboard, ed e' scritto con la sola libreria
   standard. Le ricerche sono strutture BER, mai stringhe di filtro: il nome utente e' un valore opaco e non puo' alterare il
   filtro (in piu' e' limitato a `[A-Za-z0-9._-]`). TLS obbligatorio (LDAPS o StartTLS, TLS >= 1.2), certificato e nome host
   sempre verificati, nessuna opzione per disattivare i controlli; con `ldap://` la password non viene mai inviata se
@@ -107,23 +97,23 @@ sessione + header anti-CSRF + password di conferma.
   `O_NOFOLLOW`), non e' mai restituita da nessuna API, non compare nel registro ne' nei log. Non e' cifrata a riposo: deve
   essere usabile dal servizio. Usa un account di sola lettura e limita sul server LDAP da dove puo' collegarsi.
 
-- **Copie su NAS e syslog (v8.5).** La configurazione sta in `/etc/wgdash/offsite.json` (senza segreti); le operazioni
+- **Copie su NAS e syslog.** La configurazione sta in `/etc/wgdash/offsite.json` (senza segreti); le operazioni
   `offsite_*` dell'helper richiedono sessione valida e password di conferma come ogni modifica. La cartella di destinazione
   deve essere un percorso assoluto e pulito (niente `..`, doppie barre o caratteri di controllo), esistere, non essere una
   cartella di sistema o di wgdash, e stare su un montaggio (altrimenti si scriverebbe sul disco locale). La scrittura usa un
   file temporaneo creato con `O_EXCL|O_NOFOLLOW`, `fsync` e `rename`; ogni accesso al NAS gira in un thread con scadenza, cosi'
   un montaggio bloccato non ferma l'helper. Il syslog accetta solo nome/IP validi e porta 1-65535, non fa mai bloccare il
   registro locale (coda limitata, invio in un thread a parte, righe senza a capo) e viaggia in chiaro: da usare su rete interna.
-- **Stato a delta (v8.5).** `/api/state` e' richiesto con la sola sessione valida come prima; la revisione parte da un valore
+- **Stato a delta.** `/api/state` e' richiesto con la sola sessione valida come prima; la revisione parte da un valore
   casuale a ogni avvio (dopo un riavvio i client ripartono dallo stato completo), il parametro `since` e' accettato solo come
   numero breve e qualunque valore non riconosciuto restituisce lo stato completo. Lo stato viene calcolato al massimo una volta
   ogni 0,45 s a prescindere dal numero di schede aperte.
-- **Disconnessione per inattivita' (v8.5.1).** Ogni sessione ha un'ora di ultimo uso lato server; oltre il limite scelto
+- **Disconnessione per inattivita'.** Ogni sessione ha un'ora di ultimo uso lato server; oltre il limite scelto
   (valori fissi, validati dall'helper) la sessione e' eliminata e l'evento va nel registro. Solo le richieste dell'utente
   la rinnovano: le letture automatiche (header `X-Background: 1`, solo GET) no, e il valore non e' mai deciso dal client.
   `POST /api/activity` richiede sessione e `X-Requested-With`. Il limite si legge dal file delle impostazioni, quindi la
   modifica vale subito per le sessioni aperte.
-- **Token di sola lettura (v8.5.2).** `GET /api/v1/peer-names` e' raggiungibile senza sessione ma
+- **Token di sola lettura.** `GET /api/v1/peer-names` e' raggiungibile senza sessione ma
   richiede `Authorization: Bearer` con il token creato da un amministratore (sessione, `X-Requested-With` e password di
   conferma, come ogni modifica). Il token (`wgro_` + 256 bit casuali) e' mostrato una sola volta; sul server resta la sola
   impronta SHA-256 in `readtoken.json` (root:wgdash 0640, scritto dall'helper con `O_EXCL|O_NOFOLLOW`), confrontata a tempo
@@ -134,7 +124,7 @@ sessione + header anti-CSRF + password di conferma.
   revoca come `readtoken_create`/`readtoken_revoke`. La dashboard parla HTTP: il token viaggia in chiaro se non c'e' un proxy
   HTTPS davanti, quindi limitane l'uso all'IP del programma e a una rete interna.
 
-- **Posizione dal telefono (v9.0).** `POST /api/v1/posizione` e' raggiungibile senza sessione, ma solo da un indirizzo VPN di un
+- **Posizione dal telefono.** `POST /api/v1/posizione` e' raggiungibile senza sessione, ma solo da un indirizzo VPN di un
   dispositivo presente e non sospeso: WireGuard garantisce che quell'indirizzo sia davvero suo, quindi ognuno puo' dichiarare
   solo la propria posizione. Da ogni altro indirizzo risponde 403. Il `Content-Type: application/json` obbligatorio impedisce a
   una pagina web aperta sul telefono di farlo al posto suo (servirebbe un consenso CORS che non viene mai dato). Corpo massimo
@@ -142,19 +132,19 @@ sessione + header anti-CSRF + password di conferma.
   `positions.json` e' 0600 dell'utente `wgdash`, contiene solo l'ultima posizione. `POST /api/position/forget` richiede la
   sessione e `X-Requested-With`. Chi vede la dashboard vede anche queste posizioni: attivarle solo d'accordo con chi usa il telefono.
 
-## Come ripetere le verifiche (solo su un'istanza di PROVA)
+## Come ripetere le verifiche (dal sorgente, solo su un'istanza di PROVA)
 ```bash
 apt install wireguard-tools            # serve un wg-quick vero per i test
-python3 tools/fuzz_helper.py 5000      # fuzzing dell'helper: 5000 operazioni ostili, controllo di wg0.conf
+python3 tests/fuzz_helper.py 5000      # fuzzing dell'helper: 5000 operazioni ostili, controllo di wg0.conf
                                        # e del vincolo "server immutabile con dispositivi presenti"
 # penetration test HTTP (fase 1: istanza con WGDASH_MAX_FAILS=1000; fase 2: istanza normale)
-WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password WGDASH_PT_CONF=/percorso/di/prova/wg0.conf python3 tools/pentest.py
-WGDASH_PT_PHASE=lock WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password python3 tools/pentest.py
-# test dell'accesso LDAP (usa tools/ldap_testserver.py: server LDAP finto con TLS, anche ostile)
-WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password WGDASH_PT_ETC=/etc/wgdash-prova WGDASH_PT_DIR=/percorso/certificati_e_dati python3 tools/pentest_ldap.py
+WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password WGDASH_PT_CONF=/percorso/di/prova/wg0.conf python3 tests/pentest.py
+WGDASH_PT_PHASE=lock WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password python3 tests/pentest.py
+# test dell'accesso LDAP (usa tests/ldap_testserver.py: server LDAP finto con TLS, anche ostile)
+WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=password WGDASH_PT_ETC=/etc/wgdash-prova WGDASH_PT_DIR=/percorso/certificati_e_dati python3 tests/pentest_ldap.py
 ```
 
-## Collegamento a sondanet (v9.1)
+## Collegamento a sondanet
 - L'indirizzo accetta solo `http(s)://nome-o-IP[:porta]`: niente percorsi, utenti, altri schemi o caratteri nascosti. Lo
   controllano l'helper quando si salva (con la password di conferma) e di nuovo la dashboard quando legge il file.
 - E' solo un collegamento: la dashboard non contatta sondanet e non gli passa token o sessioni. Si apre senza `opener` e senza
@@ -162,7 +152,7 @@ WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=passwor
 - Il cookie resta `SameSite=Strict`. Il ritorno alla pagina chiesta dopo l'accesso (`?torna=`) accetta solo pagine di questa
   dashboard, mai indirizzi esterni.
 
-## Checkmk, prova di velocita', app e siti (v9.3)
+## Checkmk, prova di velocita', app e siti
 - **Checkmk.** Indirizzo, utente e segreto stanno in `/etc/wgdash/checkmk.json`, `root` 0600: li legge solo l'helper, la dashboard non li
   vede e la pagina mostra solo se un segreto c'e'. Il segreto non finisce nel registro ne' nei messaggi di errore. Con un indirizzo nuovo
   va riscritto: quello salvato non viene mandato a un altro server. I rinvii (HTTP 3xx) non si seguono, le risposte hanno un tetto di
@@ -176,7 +166,7 @@ WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=passwor
   Un corpo malformato viene rifiutato per intero e i dati di prima restano.
 - **Pagina di accesso.** Senza login si vedono in piu' solo due immagini disegnate (`/img/phone.webp`, `/img/server.webp`).
 
-## Sessioni dei dispositivi (v10.0)
+## Sessioni dei dispositivi
 - `sessions.json` sta in `/var/lib/wgdash`, 0600 dell'utente `wgdash`: ora di inizio e di fine, byte, indirizzi pubblici usati e nome del
   dispositivo. Sono dati personali: li vede solo chi ha fatto l'accesso, il token di sola lettura non apre ne' `/api/sessions` ne' il CSV.
 - Il file viene riletto con sospetto: una riga malformata, con numeri fuori scala o con una data futura si scarta, le altre restano.
@@ -185,7 +175,7 @@ WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=passwor
 - Nel CSV le celle che un foglio di calcolo prenderebbe per una formula vengono precedute da un apostrofo.
 - Ricerche recenti, colonne, ordine e gruppi stanno solo nel browser (`localStorage`): sul server non arrivano.
 
-## Lingua (v10.1)
+## Lingua
 - Il cookie `wgdash-lang` dice solo `it` o `en`: non e' un segreto, non apre nulla e ogni altro valore vale come italiano. Non finisce mai
   dentro una pagina o in un percorso: il programma sceglie tra due cartelle fisse.
 - Le pagine e i file di `/en/` seguono le stesse regole di quelli italiani: senza accesso si vedono solo la pagina di ingresso e i suoi file.
@@ -208,6 +198,6 @@ WGDASH_PT_URL=http://127.0.0.1:8099 WGDASH_PT_USER=utente WGDASH_PT_PASS=passwor
 - `WGDASH_ALLOWED_HOSTS=vpn.example.it` (facoltativo) rifiuta richieste con un nome host diverso (anti DNS-rebinding).
 - I backup di `wg0.conf` in `/var/backups/wgdash` contengono le chiavi private: restano 0600 root, ma dopo una
   rotazione delle chiavi vanno eliminati.
-- Il registro `/var/log/wgdash-audit.log` non contiene segreti; abilita la rotazione con `tools/wgdash-audit.logrotate`.
+- Il registro `/var/log/wgdash-audit.log` non contiene segreti e viene ruotato da logrotate (`/etc/logrotate.d/wgdash-audit`).
 - Il blocco anti brute-force e' per indirizzo IP: contro un attacco distribuito conta la robustezza della password
   (min 12 caratteri) e, se serve, un secondo fattore a livello di reverse proxy.

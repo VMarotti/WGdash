@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Novita' della 9.3.0 lato server, sul programma vero e via HTTP: python3 t_930.py CARTELLA_PROGRAMMA [PORTA [1|2]]  (le due parti si possono lanciare insieme, su porte diverse)
+"""Anelli, Checkmk, prova di velocita', app e siti, lato server, sul programma vero e via HTTP: python3 t_velocita_checkmk.py CARTELLA_PROGRAMMA [PORTA [1|2]]  (le due parti si possono lanciare insieme, su porte diverse)
 Anelli e storico, periodi insieme, Checkmk (finto), prova di velocita', app e siti. Chi parla e' deciso da X-Forwarded-For."""
-import atexit, hashlib, http.client, json, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import atexit, hashlib, http.client, json, os, shutil, signal, stat, subprocess, sys, tempfile, time
 qui = os.path.dirname(os.path.abspath(__file__)); src = os.path.abspath(sys.argv[1]); PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 18411; CMK = PORT + 1
 T = tempfile.mkdtemp(prefix="t930-"); D = os.path.join(T, "i"); MODO = os.path.join(T, "modo"); PW = "password-di-prova-123"; esiti = []
 open(MODO, "w").write("ok")

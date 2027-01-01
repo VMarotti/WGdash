@@ -1,4 +1,4 @@
-"""ui_930.py BASE UTENTE PASSWORD [filtro,filtro] - novita' della 9.3.0 nel browser vero: periodi immediati, anelli, velocita', app e siti, Checkmk.
+"""ui_anelli_velocita.py BASE UTENTE PASSWORD [filtro,filtro] - nel browser vero: periodi immediati, anelli, velocita', app e siti, Checkmk.
 Serve un programma che accetta X-Forwarded-For (WGDASH_TRUSTED_PROXIES) con almeno due dispositivi. Le risposte che contano sono date dalla prova."""
 import os, json, sys, time
 from playwright.sync_api import sync_playwright

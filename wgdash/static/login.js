@@ -3,7 +3,7 @@ const form = $("form"), err = $("err"), btn = $("submit");
 form.prepend(langSeg());
 function showError(msg) { err.textContent = msg; err.hidden = !msg; }
 if (/[?&]expired=1/.test(location.search)) $("note").textContent = "Sei stato disconnesso (inattività o sessione scaduta). Accedi di nuovo.";
-/* 9.1: dopo l'accesso si torna alla pagina chiesta (solo pagine di questa dashboard, niente indirizzi esterni). Se l'accesso c'è già,
+/* Dopo l'accesso si torna alla pagina chiesta (solo pagine di questa dashboard, niente indirizzi esterni). Se l'accesso c'è già,
    e il browser non l'aveva detto perché si arriva da un altro sito, ci si va subito. */
 const back = new URLSearchParams(location.search).get("torna") || "";
 const dest = /^\/[a-z0-9-]*(\.html)?(\?[A-Za-z0-9_.~%=&+:,-]*)?(#[a-z]{1,20})?$/.test(back) && !back.startsWith("/login.html") ? back : "/";

@@ -3,7 +3,7 @@
 const POLL_MS = 1000;      // il server misura ogni secondo (in pausa a scheda nascosta)
 let currentId = new URLSearchParams(location.search).get("id");
 const direct = !!currentId || new URLSearchParams(location.search).has("ip");     // la pagina è stata chiesta per un dispositivo preciso
-let wantIp = currentId ? null : new URLSearchParams(location.search).get("ip");   // 9.1: si arriva da sondanet con l'indirizzo VPN
+let wantIp = currentId ? null : new URLSearchParams(location.search).get("ip");   // Si arriva da sondanet con l'indirizzo VPN
 let data = null;               // ultima risposta di /api/peer
 let world = null;              // dati della mappa (world.json)
 let mapMode = "zoom";
@@ -559,6 +559,7 @@ function select(id) {
 
 let failures = 0;
 async function poll() {
+  let asked = currentId;
   try {
     if (!currentId) {
       const s = await apiState();
@@ -576,7 +577,7 @@ async function poll() {
       currentId = pick.id;
       history.replaceState(null, "", "?id=" + encodeURIComponent(currentId) + location.hash);
     }
-    const asked = currentId;
+    asked = currentId;
     // grafici e statistiche arrivano solo quando sono cambiati (`heavy`): il resto della scheda è piccolo
     const have = data && data.id === asked ? data.heavy : "";
     let d = await api("/api/peer?id=" + encodeURIComponent(asked) + (have ? "&have=" + have : ""), POLL_WAIT);
@@ -592,6 +593,7 @@ async function poll() {
     setLive("ok", "live");
   } catch (e) {
     if (e.status === 404) {
+      if (asked !== currentId) return;        // due letture insieme: la prima lo sta già ritrovando
       // dispositivo rimosso, oppure con una chiave nuova (l'id cambia con la chiave): in quel caso si ritrova dall'indirizzo VPN
       if (data && data.ip) wantIp = data.ip; else if (direct) { location.replace("/devices.html"); return; }      // mai un dispositivo diverso da quello chiesto
       currentId = null; data = null; lastEvents = ""; lastMapKey = "";

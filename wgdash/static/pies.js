@@ -83,7 +83,7 @@ function Pies(grid, seg) {
     P.org.draw(d.orgs.map((x) => ({ id: x.name, name: x.name, v: x.v })), { label: "traffico", empty: none });
     P.place.draw(d.places.map((x) => ({ id: x.name, name: x.name, v: x.v })), { label: "traffico", empty: none });
     for (const k of ["dev", "on", "dir", "when"]) P[k].setHint(per);
-    const net = d.net_from ? "dal " + day(d.net_from) : per;                       // questi due totali si contano dalla versione 9.3
+    const net = d.net_from ? "dal " + day(d.net_from) : per;                       // questi due totali partono dal primo giorno contato
     P.org.setHint(net); P.place.setHint("dall'IP, " + net);
   }
   async function load() {

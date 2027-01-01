@@ -134,7 +134,7 @@ $("copyKey").addEventListener("click", async () => {
   setTimeout(() => { b.textContent = "Copy"; }, 1500);
 });
 
-/* ---------- traffico mensile di tutti i dispositivi (fino alla 9.3 stava in Dispositivi) ---------- */
+/* ---------- traffico mensile di tutti i dispositivi ---------- */
 const monPie = Pie("Traffic of the month", "", true); $("monPie").append(monPie.box);
 async function loadMonthly(first) {
   const sel = $("monthSel");
