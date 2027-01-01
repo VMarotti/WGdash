@@ -1,0 +1,25 @@
+[Unit]
+Description=Helper (root) della dashboard WireGuard: modifica wg0.conf su richiesta validata
+After=network.target wg-quick@wg0.service
+Before=wgdash.service
+
+[Service]
+Type=simple
+StateDirectory=wgdash-helper
+StateDirectoryMode=0700
+RuntimeDirectory=wgdash
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I /usr/share/wgdash/wgdash-helper
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# AF_INET/AF_INET6 servono a iptables (regola TCPMSS) e a wg-quick
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

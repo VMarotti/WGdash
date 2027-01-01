@@ -1,0 +1,10 @@
+# Installazione: cp tools/wgdash-audit.logrotate /etc/logrotate.d/wgdash-audit
+/var/log/wgdash-audit.log {
+    monthly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+}

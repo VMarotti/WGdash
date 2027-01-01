@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in · WireGuard VPN</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-body">
+  <main class="login">
+    <form class="login-card" id="form" autocomplete="on">
+      <div class="login-art" id="art" aria-hidden="true"><svg></svg><img src="/img/phone.webp?v=890" alt="" width="104" height="104"><img class="logo big" src="/logo.svg" alt=""><img src="/img/server.webp?v=890" alt="" width="104" height="104"></div>
+      <h1>WireGuard VPN</h1>
+      <p class="sub">Sign in to see the state of the VPN</p>
+      <p class="sub small">If LDAP sign-in is on, use the credentials of the company directory.</p>
+      <p class="form-msg" id="note" role="status"></p>
+
+      <label class="field"><span>User</span>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
+      </label>
+      <label class="field"><span>Password</span>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+
+      <div class="form-error" id="err" role="alert" hidden></div>
+      <button class="btn" id="submit" type="submit">Sign in</button>
+    </form>
+    <section class="login-card clients" id="clients" hidden>
+      <h2>Download the WireGuard client</h2>
+      <p class="sub">Install the client on the device, then import the configuration file you are given.</p>
+      <ul id="clientList"></ul>
+    </section>
+  </main>
+  <script src="/en/common.js"></script>
+  <script src="/en/login.js"></script>
+</body>
+</html>

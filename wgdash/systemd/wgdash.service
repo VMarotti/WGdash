@@ -1,0 +1,60 @@
+[Unit]
+Description=Dashboard WireGuard
+After=network-online.target wg-quick@wg0.service wgdash-helper.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wgdash
+Group=wgdash
+WorkingDirectory=/usr/share/wgdash
+# Storico e database di geolocalizzazione vivono in /var/lib/wgdash (creata da systemd)
+StateDirectory=wgdash
+StateDirectoryMode=0750
+# Indirizzo e porta su cui ascolta la dashboard. Valori predefiniti: NON modificarli qui, perche' un aggiornamento
+# sovrascrive questo file. Usa un drop-in:  systemctl edit wgdash  e scrivi, ad esempio,
+#   [Service]
+#   Environment=WGDASH_HOST=10.0.0.1
+#   Environment=WGDASH_PORT=8099
+Environment=WGDASH_HOST=127.0.0.1
+Environment=WGDASH_PORT=8099
+Environment=WGDASH_IFACE=wg0
+# Fuso orario per i totali giornalieri/mensili
+Environment=TZ=Europe/Rome
+# Facoltativo: posizione del tuo sito, per disegnare l'arco sulla mappa (latitudine/longitudine decimali)
+#Environment=WGDASH_HOME_LAT=41.9028
+#Environment=WGDASH_HOME_LON=12.4964
+#Environment=WGDASH_HOME_NAME=Sede
+# Da attivare (=1) quando passi a HTTPS con Nginx: il cookie di sessione viaggia solo su HTTPS
+#Environment=WGDASH_SECURE_COOKIE=1
+#Environment=WGDASH_TRUSTED_PROXIES=127.0.0.1
+ExecStart=/usr/bin/python3 -I /usr/share/wgdash/app.py
+Restart=on-failure
+RestartSec=3
+
+# Privilegi minimi: solo il ping nel tunnel (monitor di qualita'). Lo stato di wg0 lo legge l'helper: senza
+# CAP_NET_ADMIN, anche se qualcuno prendesse il controllo di questo processo non potrebbe leggere la chiave
+# privata del server ne' cambiare i peer. Il processo non e' root.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+UMask=0077
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+# Opzioni extra: attivale solo se il container ha "nesting" (altrimenti il servizio non parte, errore 226/NAMESPACE).
+#ProtectSystem=strict
+#ProtectHome=yes
+#PrivateTmp=yes
+#PrivateDevices=yes
+#ProtectKernelTunables=yes
+#ProtectKernelModules=yes
+#ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · WireGuard VPN</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, go to the Overview"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Search or do"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Search or do…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sections">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Overview</span></a>
+      <a class="nav-link" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Devices</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Map</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistics</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Speed</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Log</span></a>
+        <a class="nav-link" href="/settings.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Settings</span></a>
+      </div>
+      <button class="nav-link nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>More</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connecting…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Change theme" title="Change theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div><h1 id="title">Account and users</h1><p class="sub" id="subtitle">Your password and who can enter the dashboard.</p></div>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+
+    <section class="panel" id="secPw">
+      <div class="panel-head"><h3>My password</h3><span class="tag" id="meTag"></span></div>
+      <p class="dlg-note">To change it you need the current password and the new one (at least 12 characters). The other sessions open with your user are closed.</p>
+      <form class="form-stack" id="pwForm" autocomplete="off">
+        <label class="field"><span>Current password</span><input id="pCur" type="password" required autocomplete="current-password" maxlength="256"></label>
+        <label class="field"><span>New password</span><input id="pNew" type="password" required autocomplete="new-password" minlength="12" maxlength="256"></label>
+        <label class="field"><span>Repeat the new password</span><input id="pNew2" type="password" required autocomplete="new-password" minlength="12" maxlength="256"></label>
+        <button class="btn inline" id="pwBtn" type="submit">Change password</button>
+        <p class="form-msg" id="pwMsg" role="status"></p>
+      </form>
+    </section>
+
+    <section class="panel" id="secUsers">
+      <div class="panel-head">
+        <h3 id="usrTitle">Dashboard users</h3>
+        <button class="btn inline" id="addUser" type="button">+ New user</button>
+      </div>
+      <p class="dlg-note" id="usrNote">All users are administrators: they can make the same changes. Every change asks for the password of whoever makes it, and their name appears in the Log.</p>
+      <div class="tablewrap">
+        <table class="table" id="usrTable">
+          <thead><tr><th>User</th><th class="r"></th></tr></thead>
+          <tbody id="usrBody"></tbody>
+        </table>
+      </div>
+      <p class="map-note">From the terminal you can still use <span class="mono">wgdash-passwd &lt;user&gt;</span> and <span class="mono">wgdash-passwd --list</span> (useful if you lose all the passwords).</p>
+    </section>
+  </main>
+
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <form method="dialog" id="dlgForm" autocomplete="off">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="form-error" id="dlgErr" role="alert" hidden></div>
+      <div class="dlg-actions" id="dlgActions"></div>
+    </form>
+  </dialog>
+
+  <footer>The changes are recorded in <span class="mono">/var/log/wgdash-audit.log</span> (without passwords) · users in <span class="mono">/etc/wgdash/users.json</span> (hashes only)</footer>
+
+  <script src="/en/common.js"></script>
+  <script src="/en/mutate.js"></script>
+  <script src="/en/account.js"></script>
+</body>
+</html>

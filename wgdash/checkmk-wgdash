@@ -1,0 +1,24 @@
+#!/bin/bash
+# Local check per Checkmk: quanti dispositivi sono connessi alla VPN WireGuard.
+# Installazione: copia in /usr/lib/check_mk_agent/local/ (eseguibile, proprietario root).
+# Esce sempre OK (stato 0): i grafici/metriche mostrano l'andamento; le soglie le puoi aggiungere
+# trasformando i due campi ";;" dopo "online=" in warn;crit.
+IFACE="${WGDASH_IFACE:-wg0}"
+CONF="${WGDASH_CONF:-/etc/wireguard/${IFACE}.conf}"
+WINDOW=180          # handshake più recente di 3 minuti = connesso (come nella dashboard)
+
+now=$(date +%s)
+total=0; online=0
+if out=$(wg show "$IFACE" latest-handshakes 2>/dev/null); then
+  while IFS=$'\t' read -r key hs; do
+    [ -z "$key" ] && continue
+    total=$((total + 1))
+    if [ "${hs:-0}" -gt 0 ] && [ $((now - hs)) -le "$WINDOW" ]; then online=$((online + 1)); fi
+  done <<< "$out"
+else
+  echo "3 \"WireGuard VPN peers\" - interfaccia $IFACE non leggibile"
+  exit 0
+fi
+suspended=0
+[ -r "$CONF" ] && suspended=$(grep -c '^#~ \[Peer\]' "$CONF")
+echo "0 \"WireGuard VPN peers\" online=${online};;;0;$((total + suspended))|attivi=${total};;;0|sospesi=${suspended};;;0 ${online} dispositivi connessi su ${total} attivi (${suspended} sospesi)"

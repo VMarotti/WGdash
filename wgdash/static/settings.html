@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Impostazioni · VPN WireGuard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, vai alla Panoramica"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Cerca o fai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Cerca o fai…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sezioni">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Panoramica</span></a>
+      <a class="nav-link" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dispositivi</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Mappa</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistiche</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Velocità</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Registro</span></a>
+        <a class="nav-link active" href="/settings.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Impostazioni</span></a>
+      </div>
+      <button class="nav-link nav-more-btn active" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Altro</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connessione…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Cambia tema" title="Cambia tema"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Esci" title="Esci"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div><h1 id="title">Impostazioni</h1><p class="sub" id="subtitle">Ogni modifica chiede la tua password e fa prima una copia di wg0.conf.</p></div>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+
+    <div class="subtabs" role="tablist" aria-label="Impostazioni">
+      <button class="subtab active" id="tabServer" type="button" role="tab" aria-selected="true" aria-controls="paneServer">Server</button>
+      <button class="subtab" id="tabPeer" type="button" role="tab" aria-selected="false" aria-controls="panePeer">Dispositivi</button>
+      <button class="subtab" id="tabLdap" type="button" role="tab" aria-selected="false" aria-controls="paneLdap">Accesso</button>
+      <button class="subtab" id="tabOff" type="button" role="tab" aria-selected="false" aria-controls="paneOff">Copie e registro</button>
+      <button class="subtab" id="tabApi" type="button" role="tab" aria-selected="false" aria-controls="paneApi">Altri programmi</button>
+    </div>
+
+    <!-- ===================== SERVER (interfaccia wg0) ===================== -->
+    <div id="paneServer" role="tabpanel" aria-labelledby="tabServer">
+      <div class="readme-row" id="readmeRow">
+        <span>Dove si trovano file, chiavi e installer dei client: tutti i percorsi del pacchetto in un unico documento.</span>
+        <a class="btn inline ghost" id="readmeLink" href="/api/readme" download="README.md">Scarica il README</a>
+      </div>
+      <section class="panel" id="secPower">
+        <div class="panel-head"><h3>Interfaccia VPN</h3><span class="badge" id="pwBadge"></span></div>
+        <div class="switch-row">
+          <div class="sw-text"><b>Interfaccia WireGuard del server</b><span id="pwText"></span></div>
+          <button class="switch" id="pwSwitch" type="button" role="switch" aria-checked="true" aria-label="Interfaccia VPN attiva"></button>
+        </div>
+        <p class="map-note">Spegnendola scegli per quanto tempo: alla scadenza torna su da sola, anche se nel frattempo il server viene riavviato. Mentre è spenta nessun dispositivo può collegarsi, la dashboard continua a funzionare e le modifiche ai dispositivi si applicano alla riattivazione. L'interruttore è sempre disponibile, anche con dei dispositivi creati.</p>
+      </section>
+
+      <section class="panel" id="secServer">
+        <div class="panel-head"><h3>Impostazioni dell'interfaccia del server</h3><span class="badge lockstate" id="lockBadge"></span></div>
+        <div class="lockbox" id="lockBox" hidden></div>
+        <div class="lock-actions">
+          <button class="btn inline" id="unlockBtn" type="button" hidden>Sblocca le impostazioni…</button>
+          <button class="btn inline ghost" id="relockBtn" type="button" hidden>Blocca di nuovo</button>
+          <span class="map-note" id="unlockTimer"></span>
+        </div>
+        <form class="form-grid" id="serverForm" autocomplete="off">
+          <label class="field"><span>Endpoint pubblico (indirizzo IP o nome host)</span><input id="sHost" type="text" placeholder="5.5.5.5" maxlength="253" spellcheck="false"></label>
+          <label class="field"><span>Porta UDP (ascolto ed endpoint)</span><input id="sPort" type="number" min="1024" max="65535" placeholder="51820"></label>
+          <label class="field"><span>MTU dell'interfaccia</span><input id="sMtu" type="number" min="1200" max="1500"></label>
+          <label class="field"><span>Keepalive (secondi, 0 = spento)</span><input id="sKeep" type="number" min="0" max="600"></label>
+          <label class="field"><span>Rete della VPN: indirizzo di rete con prefisso (solo senza dispositivi)</span><input id="sAddr" type="text" placeholder="10.0.0.0/24" maxlength="18" spellcheck="false"><small class="field-hint" id="addrHint"></small></label>
+          <div class="form-actions"><button class="btn inline" id="sSave" type="submit">Applica…</button></div>
+        </form>
+        <p class="map-note" id="srvNote"></p>
+        <dl class="meta" id="srvMeta"></dl>
+      </section>
+
+      <section class="panel" id="secSecurity">
+        <div class="panel-head"><h3>Chiave del server</h3></div>
+        <dl class="meta" id="keyMeta"></dl>
+        <p class="dlg-note">La rotazione genera una nuova chiave privata del server (non esce mai dal server). Con dei dispositivi creati è possibile solo dopo lo sblocco protetto (password + parola SBLOCCO): ogni dispositivo ha già la chiave pubblica del server nella sua configurazione e dopo la rotazione andrà riconfigurato.</p>
+        <button class="btn inline ghost danger-text" id="rotBtn" type="button">Ruota la chiave del server…</button>
+        <p class="map-note" id="rotInfo"></p>
+      </section>
+
+      <section class="panel" id="secBackup">
+        <div class="panel-head">
+          <h3>Backup di wg0.conf</h3>
+          <button class="btn inline" id="bkNow" type="button">Crea backup ora</button>
+        </div>
+        <p class="dlg-note">Una copia viene salvata automaticamente prima di ogni modifica (ultime 30). Puoi confrontare un backup con la configurazione attuale e ripristinarlo con un clic: il ripristino è applicato a caldo e fa a sua volta un backup dello stato attuale. Con dei dispositivi creati non si può ripristinare un backup che cambierebbe le impostazioni del server.</p>
+        <div class="tablewrap">
+          <table class="table" id="bkTable">
+            <thead><tr><th>Data</th><th class="r">Dispositivi</th><th class="r">Dimensione</th><th class="r"></th></tr></thead>
+            <tbody id="bkBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===================== PEER (valori predefiniti dei nuovi dispositivi) ===================== -->
+    <div id="panePeer" role="tabpanel" aria-labelledby="tabPeer" hidden>
+      <section class="panel" id="secClient">
+        <div class="panel-head"><h3>Valori predefiniti dei nuovi dispositivi</h3></div>
+        <p class="dlg-note">Valori scritti nella configurazione (e nel QR) di ogni dispositivo creato o rigenerato da qui. Si possono cambiare in ogni momento: valgono per i <b>nuovi</b> dispositivi e non cambiano quelli già configurati (WireGuard non lo prevede: per aggiornare un telefono già in uso serve <em>Rigenera chiave</em>).</p>
+        <form class="form-grid" id="clientForm" autocomplete="off">
+          <label class="field"><span>DNS (separati da virgola, max 4)</span><input id="fDns" type="text" placeholder="192.168.1.1, 192.168.1.2"></label>
+          <label class="field wide"><span>AllowedIPs predefiniti (usati se il dispositivo non ne ha di suoi)</span><input id="fAllowed" type="text" placeholder="0.0.0.0/0"></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Salva…</button></div>
+        </form>
+      </section>
+
+      <section class="panel" id="secInherit">
+        <div class="panel-head"><h3>Ereditati dal server</h3></div>
+        <p class="dlg-note">Questi valori vengono dal server e finiscono in ogni configurazione client: non si impostano a parte perché devono coincidere con quelli del server, altrimenti la VPN non funzionerebbe. Si cambiano solo nella scheda <a href="#server" id="goServer">Server</a> di questa pagina: con dei dispositivi creati serve lo sblocco protetto.</p>
+        <dl class="meta" id="inhMeta"></dl>
+      </section>
+
+      <section class="panel" id="secQuality">
+        <div class="panel-head"><h3>Monitor di qualità</h3></div>
+        <div class="switch-row">
+          <div class="sw-text"><b>Monitor attivo</b><span>Perdita, latenza e jitter di ogni dispositivo online (grafici nel dettaglio di ogni dispositivo).</span></div>
+          <button class="switch" id="qSwitch" type="button" role="switch" aria-checked="true" aria-label="Monitor di qualità attivo"></button>
+        </div>
+        <p class="dlg-note">Ogni tot secondi il server manda 3 ping a ogni dispositivo online attraverso il tunnel. Quando un dispositivo risulta offline il monitor si ferma da solo per quell'host e riprende appena si ricollega. I ping tengono «sveglio» il tunnel: un telefono a schermo spento può rispondere meno del solito.</p>
+        <form class="form-grid" id="qualityForm" autocomplete="off">
+          <label class="field"><span>Intervallo</span>
+            <select class="select" id="qInt"><option value="15">15 secondi</option><option value="30">30 secondi</option><option value="60">1 minuto</option><option value="120">2 minuti</option></select></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Salva intervallo…</button></div>
+        </form>
+        <p class="map-note" id="qNote"></p>
+      </section>
+    </div>
+
+    <!-- ===================== ACCESSO LDAP / FreeIPA ===================== -->
+    <div id="paneLdap" role="tabpanel" aria-labelledby="tabLdap" hidden>
+      <section class="panel" id="secIdle">
+        <div class="panel-head"><h3>Disconnessione automatica</h3></div>
+        <p class="dlg-note">Dopo questo tempo senza che tu usi la dashboard (clic, tasti, tocchi) la sessione si chiude e bisogna rifare l'accesso. I grafici che si aggiornano da soli non contano come uso. Un minuto prima compare un avviso con «Resta collegato». Vale per tutti gli utenti, anche LDAP e utente di emergenza; per gli utenti LDAP resta in ogni caso il limite di 4 ore.</p>
+        <form class="form-grid" id="idleForm" autocomplete="off">
+          <label class="field"><span>Disconnetti dopo</span>
+            <select class="select" id="idleSel"><option value="5">5 minuti</option><option value="15">15 minuti</option><option value="30">30 minuti</option><option value="60">1 ora</option><option value="120">2 ore</option><option value="240">4 ore</option><option value="480">8 ore</option><option value="720">12 ore</option></select></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Salva…</button></div>
+        </form>
+      </section>
+
+      <section class="panel" id="secLdap">
+        <div class="panel-head"><h3>Accesso con LDAP / FreeIPA</h3><span class="badge" id="ldBadge"></span></div>
+        <p class="map-note hint" id="ldHint"></p>
+        <p class="dlg-note">Con l'accesso LDAP attivo possono entrare solo gli utenti della directory che fanno parte del <b>gruppo autorizzato</b> (tutti amministratori). Gli utenti locali vengono <b>aboliti</b>: resta soltanto l'utente locale di emergenza, da usare se la directory non risponde. La connessione è sempre cifrata (LDAPS oppure StartTLS) e il certificato del server viene sempre verificato.</p>
+        <form class="form-grid" id="ldapForm" autocomplete="off">
+          <label class="field wide"><span>Server (ldaps://host[:porta] oppure ldap://host[:porta] con StartTLS)</span><input id="ldUri" type="text" placeholder="ldaps://ipa.example.lan" maxlength="270" spellcheck="false"></label>
+          <label class="field wide"><span>Base DN in cui cercare gli utenti</span><input id="ldBase" type="text" placeholder="cn=users,cn=accounts,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field"><span>Attributo del nome utente</span><input id="ldAttr" type="text" placeholder="uid" maxlength="32" spellcheck="false"></label>
+          <label class="field wide"><span>DN del gruppo autorizzato</span><input id="ldGroup" type="text" placeholder="cn=wgdash-admins,cn=groups,cn=accounts,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field wide"><span>DN dell'account di ricerca (sola lettura)</span><input id="ldBind" type="text" placeholder="uid=svc-wgdash,cn=sysaccounts,cn=etc,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field"><span>Password dell'account di ricerca</span><input id="ldBindPw" type="password" autocomplete="new-password" maxlength="256" placeholder=""><small class="field-hint" id="ldPwHint"></small></label>
+          <label class="field"><span>Utente locale di emergenza</span><select class="select" id="ldEmerg"></select></label>
+          <label class="field wide"><span>Certificato della CA (PEM) che ha firmato il certificato del server</span><textarea class="conf" id="ldCa" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea><small class="field-hint" id="ldCaHint"></small></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>Accesso LDAP attivo</b><span>Quando è attivo gli utenti locali (tranne quello di emergenza) non possono più entrare.</span></div>
+          <button class="switch" id="ldSwitch" type="button" role="switch" aria-checked="false" aria-label="Accesso LDAP attivo"></button>
+        </div>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ldTest" type="button">Prova la configurazione…</button>
+          <button class="btn inline" id="ldSave" type="button">Salva…</button>
+        </div>
+        <p class="map-note">La password dell'account di ricerca resta sul server in un file leggibile solo da root (<span class="mono">/etc/wgdash/ldap.secret</span>) e non viene mai mostrata. Per attivare l'accesso LDAP la prova con un utente del gruppo deve riuscire. Se resti chiuso fuori: <span class="mono">wgdash-passwd --ldap-off</span> da root.</p>
+      </section>
+    </div>
+
+    <!-- ===================== COPIE E REGISTRO FUORI DAL SERVER ===================== -->
+    <div id="paneOff" role="tabpanel" aria-labelledby="tabOff" hidden>
+      <section class="panel" id="secCopy">
+        <div class="panel-head"><h3>Copia di wg0.conf sul NAS</h3><span class="badge" id="ofCopyBadge"></span></div>
+        <p class="dlg-note">Ogni volta che la configurazione cambia, il server ne salva una copia in una cartella del NAS (montata sul server). Si conservano le ultime copie, le più vecchie vengono eliminate. Se il NAS non è montato la copia non parte, così non finisce per sbaglio sul disco locale.</p>
+        <form class="form-grid" id="copyForm" autocomplete="off">
+          <label class="field wide"><span>Cartella di destinazione (percorso sul server)</span><input id="ofDir" type="text" placeholder="/mnt/nas/config/wgdash" maxlength="400" spellcheck="false"></label>
+          <label class="field"><span>Copie da conservare</span><input id="ofKeep" type="number" min="5" max="365" value="30"></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>Copia automatica attiva</b><span>Controlla la configurazione ogni 20 secondi e copia solo se è cambiata.</span></div>
+          <button class="switch" id="ofCopySwitch" type="button" role="switch" aria-checked="false" aria-label="Copia automatica attiva"></button>
+        </div>
+        <p class="map-note" id="ofCopyState"></p>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ofCopyTest" type="button">Prova la cartella…</button>
+          <button class="btn inline ghost" id="ofCopyNow" type="button">Copia adesso…</button>
+        </div>
+        <p class="map-note"><b>Attenzione:</b> wg0.conf contiene la chiave privata del server e le chiavi condivise dei dispositivi. Limita l'accesso alla cartella del NAS ai soli amministratori. Se il NAS cambia il proprietario dei file (root squash), le copie restano comunque leggibili solo da chi ha accesso alla cartella.</p>
+      </section>
+
+      <section class="panel" id="secSyslog">
+        <div class="panel-head"><h3>Registro delle modifiche via syslog</h3><span class="badge" id="ofSlBadge"></span></div>
+        <p class="dlg-note">Ogni riga del registro (modifiche, accessi, accessi falliti) viene inviata anche a un server syslog, in tempo reale. Il registro sul server resta com'è. Il testo viaggia in chiaro: usalo su una rete interna di cui ti fidi.</p>
+        <form class="form-grid" id="slForm" autocomplete="off">
+          <label class="field"><span>Server syslog (nome o indirizzo IP)</span><input id="ofSlHost" type="text" placeholder="syslog.example.lan" maxlength="253" spellcheck="false"></label>
+          <label class="field"><span>Porta</span><input id="ofSlPort" type="number" min="1" max="65535" value="514"></label>
+          <label class="field"><span>Protocollo</span><select class="select" id="ofSlProto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>Invio attivo</b><span>Formato syslog classico (facility local0), accettato da rsyslog, syslog-ng e dalla maggior parte dei collettori di log.</span></div>
+          <button class="switch" id="ofSlSwitch" type="button" role="switch" aria-checked="false" aria-label="Invio syslog attivo"></button>
+        </div>
+        <p class="map-note" id="ofSlState"></p>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ofSlTest" type="button">Invia un messaggio di prova…</button>
+        </div>
+      </section>
+      <div class="lock-actions"><button class="btn inline" id="ofSave" type="button">Salva…</button></div>
+    </div>
+    <!-- ===================== 8.5.2: TOKEN DI SOLA LETTURA ===================== -->
+    <div id="paneApi" role="tabpanel" aria-labelledby="tabApi" hidden>
+      <section class="panel" id="secToken">
+        <div class="panel-head"><h3>Nomi dei dispositivi per altri programmi</h3><span class="badge" id="rtBadge"></span></div>
+        <p class="dlg-note">Con questo token un programma di monitoraggio come sondanet può fare due cose: leggere <b>il nome, l'indirizzo VPN e lo stato sospeso</b> di ogni dispositivo, e mandare <b>le app e i siti più usati</b>, che compaiono nella scheda del dispositivo (da sondanet 5.6.0). Il token non apre nient'altro: niente chiavi, note, rotte, impostazioni o modifiche. Ce n'è uno solo: crearne uno nuovo sostituisce il vecchio.</p>
+        <form class="form-grid" id="rtForm" autocomplete="off">
+          <label class="field"><span>A cosa serve (facoltativo)</span><input id="rtLabel" type="text" placeholder="sondanet" maxlength="40" spellcheck="false"></label>
+          <label class="field wide"><span>Indirizzi da cui è accettato (IP o reti, separati da virgole; vuoto = da qualsiasi indirizzo)</span><input id="rtNets" type="text" placeholder="192.168.1.20" maxlength="400" spellcheck="false"></label>
+        </form>
+        <p class="map-note" id="rtState"></p>
+        <div class="lock-actions">
+          <button class="btn inline" id="rtCreate" type="button">Crea il token…</button>
+          <button class="btn inline ghost danger" id="rtRevoke" type="button" hidden>Revoca…</button>
+        </div>
+        <p class="map-note">Indirizzo da usare nel programma: <span class="mono" id="rtUrl"></span>, con l'intestazione <span class="mono">Authorization: Bearer</span> seguita dal token. Sul server resta solo l'impronta del token (<span class="mono">/etc/wgdash/readtoken.json</span>): se lo perdi, creane uno nuovo. Ogni creazione, revoca e tentativo con un token sbagliato finisce nel Registro; dopo troppi tentativi sbagliati l'indirizzo viene bloccato per un po'.</p>
+      </section>
+      <section class="panel" id="secSonda">
+        <div class="panel-head"><h3>Collegamento a sondanet</h3><span class="badge" id="snBadge"></span></div>
+        <p class="dlg-note">Nella scheda di ogni dispositivo compare «Apri Sondanet»: apre lo stesso dispositivo in sondanet, con domini, traffico e blocchi.</p>
+        <form class="form-grid" id="snForm" autocomplete="off">
+          <label class="field wide"><span>Indirizzo di sondanet, come lo apri nel browser (vuoto = nessun collegamento)</span><input id="snUrl" type="text" placeholder="https://192.168.1.20:8443" maxlength="300" spellcheck="false" autocapitalize="off"></label>
+        </form>
+        <div class="lock-actions"><button class="btn inline" id="snSave" type="button">Salva…</button></div>
+      </section>
+      <section class="panel" id="secCheckmk">
+        <div class="panel-head"><h3>Temperatura del nodo, da Checkmk</h3><span class="badge" id="cmBadge"></span></div>
+        <p class="dlg-note">Una macchina virtuale non vede i sensori del computer su cui gira. Checkmk li legge già dai nodi Proxmox e sa su quale nodo si trova questo server: wgdash gli chiede la temperatura del processore una volta al minuto, per l'anello <b>Temperatura</b> della Panoramica. Se la macchina passa su un altro nodo, l'anello lo segue da solo.</p>
+        <form class="form-grid" id="cmForm" autocomplete="off">
+          <label class="field wide"><span>Indirizzo di Checkmk con il nome del sito (vuoto = nessun collegamento)</span><input id="cmUrl" type="text" placeholder="http://192.168.1.30/monitoring" maxlength="300" spellcheck="false" autocapitalize="off"></label>
+          <label class="field"><span>Utente di automazione</span><input id="cmUser" type="text" placeholder="dashboard" maxlength="64" spellcheck="false" autocapitalize="off"></label>
+          <label class="field"><span>Segreto dell'utente</span><input id="cmSecret" type="password" maxlength="200" autocomplete="new-password"></label>
+          <label class="field wide"><span>Nome di questo server in Checkmk (vuoto = lo cerco da solo)</span><input id="cmHost" type="text" placeholder="vpn-server" maxlength="120" spellcheck="false" autocapitalize="off"></label>
+        </form>
+        <p class="map-note" id="cmState"></p>
+        <div class="lock-actions"><button class="btn inline" id="cmSave" type="button">Prova e salva…</button><button class="btn inline ghost danger" id="cmOff" type="button" hidden>Togli il collegamento…</button></div>
+        <p class="map-note">Basta un utente di automazione con il ruolo <b>Guest user</b>, che può solo guardare. Il segreto resta sul server in un file leggibile solo da root (<span class="mono">/etc/wgdash/checkmk.json</span>) e non torna mai in questa pagina.</p>
+      </section>
+    </div>
+  </main>
+
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <form method="dialog" id="dlgForm" autocomplete="off">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="form-error" id="dlgErr" role="alert" hidden></div>
+      <div class="dlg-actions" id="dlgActions"></div>
+    </form>
+  </dialog>
+
+  <footer>
+    Le modifiche sono registrate in <span class="mono">/var/log/wgdash-audit.log</span> (senza chiavi) · backup in <span class="mono">/var/backups/wgdash</span>
+  </footer>
+
+  <script src="/common.js"></script>
+  <script src="/mutate.js"></script>
+  <script src="/settings.js"></script>
+</body>
+</html>

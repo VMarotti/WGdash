@@ -1,0 +1,224 @@
+#!/bin/bash
+# wgdash-setup - configurazione iniziale di wgdash installato dal pacchetto RPM (AlmaLinux 10, anche LXC)
+#
+# Il pacchetto RPM copia solo i file: su un server nuovo questo comando fa il resto, mostrando ogni passaggio:
+# primo utente della dashboard, indirizzo e porta di ascolto, WireGuard (solo se manca), firewall, avvio e verifica.
+# Si puo' rilanciare quando vuoi (per esempio per cambiare indirizzo o porta): non tocca mai un wg0.conf esistente
+# e non crea utenti se ce ne sono gia'.
+#
+# Opzioni (tutte facoltative):
+#   --host IP            indirizzo su cui ascolta la dashboard (predefinito: quello gia' in uso, altrimenti l'IP del server)
+#   --port N             porta TCP della dashboard (predefinita: quella gia' in uso, altrimenti 8099)
+#   --iface NOME         interfaccia WireGuard (predefinita: quella gia' in uso, altrimenti wg0)
+#   --admin-user NOME    nome del primo utente (senza terminale la password va in WGDASH_ADMIN_PASSWORD)
+#   --no-firewall        non toccare il firewall
+#   --no-start           configura ma non avviare
+set -uo pipefail
+
+HOST=""; PORT=""; IFACE=""; FW=1; START=1; ADMIN_USER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --host) HOST="${2:?manca indirizzo}"; shift 2;;
+    --port) PORT="${2:?manca la porta}"; shift 2;;
+    --iface) IFACE="${2:?manca interfaccia}"; shift 2;;
+    --admin-user) ADMIN_USER="${2:?manca il nome utente}"; shift 2;;
+    --no-firewall) FW=0; shift;;
+    --no-start) START=0; shift;;
+    -h|--help) sed -n 2,15p "$0"; exit 0;;
+    *) echo "Opzione sconosciuta: $1" >&2; exit 2;;
+  esac
+done
+
+if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; N=$'\033[0m'; else B=""; G=""; R=""; Y=""; N=""; fi
+STEP=0
+step() { STEP=$((STEP+1)); printf '\n%s[%s] %s%s\n' "$B" "$STEP" "$*" "$N"; }
+ok()   { printf '    %s✔%s %s\n' "$G" "$N" "$*"; }
+info() { printf '      %s\n' "$*"; }
+warn() { printf '    %s!%s %s\n' "$Y" "$N" "$*"; }
+die()  { printf '\n%sERRORE:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+
+APP=/usr/share/wgdash
+WGV=$(cat "$APP/VERSION" 2>/dev/null || echo "?")
+printf '%swgdash %s - configurazione iniziale%s\n' "$B" "$WGV" "$N"
+[ "$(id -u)" -eq 0 ] || die "lancialo come root"
+[ -f "$APP/app.py" ] || die "wgdash non e' installato ($APP/app.py manca): installa prima il pacchetto RPM"
+[ -z "$IFACE" ] || [[ "$IFACE" =~ ^[A-Za-z0-9_=+.-]{1,15}$ ]] || die "nome interfaccia non valido: $IFACE"
+[ -z "$PORT" ] || { [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ]; } || die "porta non valida: $PORT"
+[ -z "$HOST" ] || [[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "indirizzo non valido: $HOST"
+[ -z "$ADMIN_USER" ] || [[ "$ADMIN_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] || die "nome utente non valido: $ADMIN_USER (lettere, numeri, . _ - senza accenti)"
+
+# ---------------------------------------------------------------- 1. sistema
+step "Controllo del sistema"
+. /etc/os-release 2>/dev/null || true
+ok "${PRETTY_NAME:-${ID:-linux}}"
+VIRT=$(systemd-detect-virt -c 2>/dev/null || true)
+if [ "$VIRT" = lxc ] || [ "$VIRT" = lxc-libvirt ]; then
+  ok "container LXC rilevato"
+  info "WireGuard usa il modulo del kernel dell'HOST: sull'host deve essere caricato (lsmod | grep wireguard)"
+fi
+id -u wgdash >/dev/null 2>&1 || die "manca l'utente di servizio wgdash: reinstalla il pacchetto (dnf reinstall wgdash)"
+ok "utente di servizio wgdash presente"
+
+# ---------------------------------------------------------------- 2. primo utente
+step "Utente amministratore della dashboard"
+ADMIN_PW="${WGDASH_ADMIN_PASSWORD:-}"; unset WGDASH_ADMIN_PASSWORD
+HAVE_USERS=0
+[ -f /etc/wgdash/users.json ] && grep -q '"scrypt\$' /etc/wgdash/users.json 2>/dev/null && HAVE_USERS=1
+TTY_OK=0; ( : </dev/tty ) 2>/dev/null && TTY_OK=1
+pw_problem() {   # pw_problem utente password -> stampa il motivo se la password non va bene
+  local u="$1" p="$2"
+  [ "${#p}" -ge 12 ] || { echo "troppo corta: servono almeno 12 caratteri"; return; }
+  [ "${#p}" -le 256 ] || { echo "troppo lunga: massimo 256 caratteri"; return; }
+  [[ "$p" =~ [[:cntrl:]] ]] && { echo "contiene caratteri non validi"; return; }
+  [ "${p,,}" != "${u,,}" ] || { echo "non puo' essere uguale al nome utente"; return; }
+}
+if [ "$HAVE_USERS" = 1 ]; then
+  ok "utenti gia' presenti: $(wgdash-passwd --list 2>/dev/null | tr '\n' ' ')"
+  ADMIN_USER=""; ADMIN_PW=""
+else
+  info "nessun utente: il primo si crea ora, da questa riga di comando"
+  if [ -n "$ADMIN_PW" ]; then
+    [ -n "$ADMIN_USER" ] || ADMIN_USER=admin
+    P=$(pw_problem "$ADMIN_USER" "$ADMIN_PW"); [ -z "$P" ] || die "password di WGDASH_ADMIN_PASSWORD non valida: $P"
+    ok "utente $ADMIN_USER (password da WGDASH_ADMIN_PASSWORD)"
+  else
+    [ "$TTY_OK" = 1 ] || die "serve un terminale per chiedere nome utente e password. Rilancia da una sessione SSH interattiva, oppure con  --admin-user NOME  e la password nella variabile WGDASH_ADMIN_PASSWORD."
+    if [ -z "$ADMIN_USER" ]; then
+      while :; do
+        read -r -p "    Nome del primo utente [admin]: " ADMIN_USER </dev/tty; ADMIN_USER=${ADMIN_USER:-admin}
+        [[ "$ADMIN_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] && break
+        warn "nome non valido: usa lettere, numeri, . _ - senza accenti né spazi"
+      done
+    fi
+    TRIES=0
+    while :; do
+      read -r -s -p "    Password per $ADMIN_USER (minimo 12 caratteri): " P1 </dev/tty; echo
+      P=$(pw_problem "$ADMIN_USER" "$P1")
+      if [ -n "$P" ]; then warn "password $P"
+      else
+        read -r -s -p "    Ripeti la password: " P2 </dev/tty; echo
+        if [ "$P1" = "$P2" ]; then ADMIN_PW="$P1"; break; fi
+        warn "le password non coincidono"
+      fi
+      TRIES=$((TRIES+1)); [ $TRIES -lt 5 ] || die "troppi tentativi: rilancia wgdash-setup"
+    done
+    P1=""; P2=""
+  fi
+  printf '%s\n' "$ADMIN_PW" | wgdash-passwd --stdin "$ADMIN_USER" >/dev/null || die "creazione dell'utente non riuscita"
+  ADMIN_PW=""
+  ok "utente $ADMIN_USER creato"
+fi
+
+# ---------------------------------------------------------------- 3. indirizzo e porta di ascolto
+step "Indirizzo e porta di ascolto"
+DROP=/etc/systemd/system/wgdash.service.d/override.conf
+OLD_HOST=""; OLD_PORT=""; OLD_IFACE=""
+if [ -f "$DROP" ]; then
+  OLD_HOST=$(sed -n 's/^Environment=WGDASH_HOST=//p' "$DROP" | tail -1)
+  OLD_PORT=$(sed -n 's/^Environment=WGDASH_PORT=//p' "$DROP" | tail -1)
+  OLD_IFACE=$(sed -n 's/^Environment=WGDASH_IFACE=//p' "$DROP" | tail -1)
+fi
+if [ -z "$HOST" ]; then
+  if [ -n "$OLD_HOST" ]; then HOST="$OLD_HOST"; ok "indirizzo gia' in uso conservato: $HOST"
+  else
+    HOST=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1 || true)
+    [ -n "$HOST" ] || HOST=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    [ -n "$HOST" ] || HOST=127.0.0.1
+    ok "indirizzo non indicato: uso l'IP del server, $HOST"
+  fi
+fi
+[ -n "$PORT" ] || PORT="${OLD_PORT:-8099}"
+[ -n "$IFACE" ] || IFACE="${OLD_IFACE:-wg0}"
+[[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "indirizzo non valido: $HOST"
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || die "porta non valida: $PORT"
+CHANGED=0
+if [ "$HOST" != "$OLD_HOST" ] || [ "$PORT" != "$OLD_PORT" ] || [ "$IFACE" != "${OLD_IFACE:-}" ]; then
+  install -d -m 755 /etc/systemd/system/wgdash.service.d
+  if [ -f "$DROP" ]; then
+    # conserva le altre righe del drop-in (per esempio WGDASH_HOME_LAT o WGDASH_SECURE_COOKIE)
+    grep -v -E '^Environment=WGDASH_(HOST|PORT|IFACE)=' "$DROP" > "$DROP.new"
+    grep -q '^\[Service\]' "$DROP.new" || sed -i '1i [Service]' "$DROP.new"
+  else printf '[Service]\n' > "$DROP.new"; fi
+  printf 'Environment=WGDASH_HOST=%s\nEnvironment=WGDASH_PORT=%s\nEnvironment=WGDASH_IFACE=%s\n' "$HOST" "$PORT" "$IFACE" >> "$DROP.new"
+  chmod 644 "$DROP.new"; mv -f "$DROP.new" "$DROP"
+  CHANGED=1
+  ok "drop-in scritto: ascolto su $HOST:$PORT (interfaccia $IFACE)"
+else ok "la dashboard ascolta su $HOST:$PORT (interfaccia $IFACE), nessuna modifica"; fi
+HDROP=/etc/systemd/system/wgdash-helper.service.d/override.conf
+if [ "$IFACE" != wg0 ]; then
+  install -d -m 755 /etc/systemd/system/wgdash-helper.service.d
+  printf '[Service]\nEnvironment=WGDASH_IFACE=%s\n' "$IFACE" > "$HDROP"; chmod 644 "$HDROP"
+fi
+[ "$HOST" = 127.0.0.1 ] && warn "ascolto solo su 127.0.0.1: raggiungibile solo da un reverse proxy locale"
+systemctl daemon-reload
+
+# ---------------------------------------------------------------- 4. WireGuard
+step "WireGuard ($IFACE)"
+WGCONF="/etc/wireguard/$IFACE.conf"
+if [ -f "$WGCONF" ]; then
+  ok "$WGCONF gia' presente: non lo modifico"
+else
+  info "manca $WGCONF: lo creo vuoto (nessun peer) con i valori iniziali"
+  install -d -m 700 /etc/wireguard
+  ( umask 077; printf '[Interface]\nAddress = 10.0.0.1/24\nListenPort = 51820\nPrivateKey = %s\n' "$(wg genkey)" > "$WGCONF.new" ) \
+    && chmod 600 "$WGCONF.new" && mv -f "$WGCONF.new" "$WGCONF" || die "impossibile creare $WGCONF"
+  ok "creato: rete 10.0.0.0/24 (server 10.0.0.1), porta UDP 51820, chiave nuova, nessun peer"
+  if [ ! -f /etc/sysctl.d/99-wgdash-forward.conf ] && [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
+    printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-wgdash-forward.conf
+    sysctl -q -p /etc/sysctl.d/99-wgdash-forward.conf >/dev/null 2>&1 && ok "inoltro IPv4 attivato" || warn "inoltro IPv4 non attivato ora (in un container va abilitato sull'host)"
+  fi
+  modprobe wireguard 2>/dev/null || true
+  systemctl enable --now "wg-quick@$IFACE" >/dev/null 2>&1 && ok "wg-quick@$IFACE attivo e abilitato all'avvio" \
+    || warn "wg-quick@$IFACE non e' partito (in un LXC servono il modulo WireGuard e CAP_NET_ADMIN dall'host)"
+  info "dalla dashboard (Impostazioni → Server) imposta endpoint, porta, MTU e rete prima di creare i dispositivi"
+  info "ricorda di aprire sul firewall la porta UDP che sceglierai"
+fi
+
+# ---------------------------------------------------------------- 5. firewall / SELinux
+step "Firewall e SELinux"
+if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then
+  restorecon -RF /usr/share/wgdash /etc/wgdash /var/lib/wgdash /var/backups/wgdash 2>/dev/null || true
+  ok "SELinux ($(getenforce)): contesti ripristinati"
+fi
+if [ "$FW" != 1 ]; then ok "firewall: nessuna modifica (--no-firewall)"
+elif command -v firewall-cmd >/dev/null && systemctl is-active --quiet firewalld; then
+  if firewall-cmd --permanent --query-port="$PORT/tcp" >/dev/null 2>&1; then ok "firewalld: porta $PORT/tcp gia' aperta"
+  else firewall-cmd --permanent --add-port="$PORT/tcp" >/dev/null && firewall-cmd --reload >/dev/null && ok "firewalld: porta $PORT/tcp aperta nella zona $(firewall-cmd --get-default-zone)"; fi
+else ok "firewall: nessun firewall attivo da configurare"; fi
+
+# ---------------------------------------------------------------- 6. avvio e verifica
+if [ "$START" = 1 ]; then
+  step "Avvio e verifica"
+  wgdash-names >/dev/null 2>&1 && ok "elenco dei peer aggiornato" || warn "wgdash-names non e' riuscito (controlla $WGCONF)"
+  systemctl enable wgdash-helper wgdash >/dev/null 2>&1 || true
+  systemctl restart wgdash-helper
+  systemctl restart wgdash
+  FAIL=0
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    systemctl is-active --quiet wgdash && [ -S /run/wgdash/helper.sock ] && curl -s -o /dev/null -m 2 "http://$HOST:$PORT/login.html" && break
+  done
+  for u in wgdash-helper wgdash; do
+    if systemctl is-active --quiet "$u"; then ok "$u attivo"; else warn "$u NON attivo"; FAIL=1; fi
+  done
+  [ -S /run/wgdash/helper.sock ] && ok "socket dell'helper presente" || { warn "socket dell'helper assente"; FAIL=1; }
+  CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$HOST:$PORT/login.html" || true)
+  [ "$CODE" = 200 ] && ok "pagina di login raggiungibile su http://$HOST:$PORT/ (HTTP 200)" || { warn "login.html risponde ${CODE:-nessuna risposta}"; FAIL=1; }
+  CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$HOST:$PORT/api/state" || true)
+  [ "$CODE" = 401 ] && ok "le API sono protette (senza login: HTTP 401)" || { warn "/api/state senza login risponde ${CODE:-nessuna risposta}, atteso 401"; FAIL=1; }
+  if [ "$FAIL" = 1 ]; then
+    echo; echo "Qualcosa non va. Diagnosi:"
+    echo "  journalctl -u wgdash -u wgdash-helper -n 30 --no-pager"
+    command -v ausearch >/dev/null && echo "  ausearch -m avc -ts recent | audit2why      # blocchi di SELinux"
+    exit 1
+  fi
+elif [ "$CHANGED" = 1 ] && systemctl is-active --quiet wgdash; then
+  warn "la dashboard e' attiva con le impostazioni vecchie: riavviala con  systemctl restart wgdash"
+fi
+
+printf '\n%s== Fatto: wgdash %s ==%s\n' "$G$B" "$WGV" "$N"
+echo "  Dashboard:   http://$HOST:$PORT/"
+[ -z "$ADMIN_USER" ] || echo "  Accesso:     utente $ADMIN_USER (la password che hai appena scelto)"
+echo "  Accesso LDAP/FreeIPA: Impostazioni → Accesso LDAP. Se resti chiuso fuori:  wgdash-passwd --ldap-off"
+echo "  Controllo:   wgdash-check"
+exit 0

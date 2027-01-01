@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Genera /etc/wgdash/peers.json (chiave pubblica -> nome e IP) da wg0.conf.
+
+Va lanciato come root, perché wg0.conf contiene la chiave privata del server.
+Del file legge SOLO PublicKey, AllowedIPs e il commento "# friendly_name = ...":
+il risultato non contiene nessun segreto. Rilancialo ogni volta che aggiungi,
+togli o rinomini un peer.
+"""
+import json
+import os
+import sys
+
+CONF = sys.argv[1] if len(sys.argv) > 1 else "/etc/wireguard/wg0.conf"
+OUT = sys.argv[2] if len(sys.argv) > 2 else "/etc/wgdash/peers.json"
+
+
+def parse(path):
+    peers, cur = [], None
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            susp = line.startswith("#~")
+            if susp:                      # peer sospeso: blocco commentato con "#~ "
+                line = line[2:].strip()
+            if line.lower() == "[peer]":
+                cur = {"suspended": susp}
+                peers.append(cur)
+                continue
+            if susp and cur is None:
+                continue
+            if line.startswith("["):
+                cur = None
+                continue
+            if cur is None:
+                continue
+            if line.startswith("#"):
+                body = line.lstrip("#").strip()
+                if body.lower().startswith("friendly_name"):
+                    cur["name"] = body.split("=", 1)[-1].strip()
+                elif body.lower().startswith("note") and "=" in body:
+                    cur["note"] = body.split("=", 1)[-1].strip()
+                elif body.lower().startswith("client_allowed_ips") and "=" in body:
+                    cur["routes"] = body.split("=", 1)[-1].strip()
+                continue
+            if "=" in line:
+                k, v = (x.strip() for x in line.split("=", 1))
+                if k == "PublicKey":
+                    cur["key"] = v
+                elif k == "AllowedIPs":
+                    cur["ip"] = v.split(",")[0].split("/")[0].strip()
+    return peers
+
+
+def main():
+    result = {}
+    for p in parse(CONF):
+        if not p.get("key"):
+            continue
+        result[p["key"]] = {"name": p.get("name", ""), "ip": p.get("ip", ""),
+                            "suspended": bool(p.get("suspended")), "note": p.get("note", ""),
+                            "client_allowed_ips": p.get("routes", "")}
+
+    os.makedirs(os.path.dirname(OUT), mode=0o755, exist_ok=True)
+    tmp = OUT + ".tmp"
+    try:
+        os.unlink(tmp)                  # mai scrivere attraverso un collegamento simbolico lasciato da altri
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OUT)
+
+    print("%d peer scritti in %s" % (len(result), OUT))
+    for key, v in sorted(result.items(), key=lambda kv: kv[1].get("ip", "")):
+        print("  %-16s %-34s %s...%s" % (v.get("ip", "?"), v.get("name") or "(senza nome)", key[:8],
+                                      "  [sospeso]" if v.get("suspended") else ""))
+
+
+if __name__ == "__main__":
+    main()

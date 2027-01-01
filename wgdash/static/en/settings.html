@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · WireGuard VPN</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, go to the Overview"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Search or do"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Search or do…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sections">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Overview</span></a>
+      <a class="nav-link" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Devices</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Map</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistics</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Speed</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Log</span></a>
+        <a class="nav-link active" href="/settings.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Settings</span></a>
+      </div>
+      <button class="nav-link nav-more-btn active" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>More</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connecting…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Change theme" title="Change theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div><h1 id="title">Settings</h1><p class="sub" id="subtitle">Every change asks for your password and first makes a copy of wg0.conf.</p></div>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+
+    <div class="subtabs" role="tablist" aria-label="Settings">
+      <button class="subtab active" id="tabServer" type="button" role="tab" aria-selected="true" aria-controls="paneServer">Server</button>
+      <button class="subtab" id="tabPeer" type="button" role="tab" aria-selected="false" aria-controls="panePeer">Devices</button>
+      <button class="subtab" id="tabLdap" type="button" role="tab" aria-selected="false" aria-controls="paneLdap">Sign-in</button>
+      <button class="subtab" id="tabOff" type="button" role="tab" aria-selected="false" aria-controls="paneOff">Copies and log</button>
+      <button class="subtab" id="tabApi" type="button" role="tab" aria-selected="false" aria-controls="paneApi">Other programs</button>
+    </div>
+
+    <!-- ===================== SERVER (interfaccia wg0) ===================== -->
+    <div id="paneServer" role="tabpanel" aria-labelledby="tabServer">
+      <div class="readme-row" id="readmeRow">
+        <span>Where files, keys and client installers are: all the paths of the package in a single document.</span>
+        <a class="btn inline ghost" id="readmeLink" href="/api/readme" download="README.md">Download the README</a>
+      </div>
+      <section class="panel" id="secPower">
+        <div class="panel-head"><h3>VPN interface</h3><span class="badge" id="pwBadge"></span></div>
+        <div class="switch-row">
+          <div class="sw-text"><b>WireGuard interface of the server</b><span id="pwText"></span></div>
+          <button class="switch" id="pwSwitch" type="button" role="switch" aria-checked="true" aria-label="VPN interface on"></button>
+        </div>
+        <p class="map-note">When you turn it off choose for how long: when the time is up it comes back on by itself, even if the server is rebooted in the meantime. While it is off no device can connect, the dashboard keeps working and the changes to the devices are applied when it comes back on. The switch is always available, even when there are devices.</p>
+      </section>
+
+      <section class="panel" id="secServer">
+        <div class="panel-head"><h3>Server interface settings</h3><span class="badge lockstate" id="lockBadge"></span></div>
+        <div class="lockbox" id="lockBox" hidden></div>
+        <div class="lock-actions">
+          <button class="btn inline" id="unlockBtn" type="button" hidden>Unlock the settings…</button>
+          <button class="btn inline ghost" id="relockBtn" type="button" hidden>Lock again</button>
+          <span class="map-note" id="unlockTimer"></span>
+        </div>
+        <form class="form-grid" id="serverForm" autocomplete="off">
+          <label class="field"><span>Public endpoint (IP address or host name)</span><input id="sHost" type="text" placeholder="5.5.5.5" maxlength="253" spellcheck="false"></label>
+          <label class="field"><span>UDP port (listening and endpoint)</span><input id="sPort" type="number" min="1024" max="65535" placeholder="51820"></label>
+          <label class="field"><span>Interface MTU</span><input id="sMtu" type="number" min="1200" max="1500"></label>
+          <label class="field"><span>Keepalive (seconds, 0 = off)</span><input id="sKeep" type="number" min="0" max="600"></label>
+          <label class="field"><span>VPN network: network address with prefix (only without devices)</span><input id="sAddr" type="text" placeholder="10.0.0.0/24" maxlength="18" spellcheck="false"><small class="field-hint" id="addrHint"></small></label>
+          <div class="form-actions"><button class="btn inline" id="sSave" type="submit">Apply…</button></div>
+        </form>
+        <p class="map-note" id="srvNote"></p>
+        <dl class="meta" id="srvMeta"></dl>
+      </section>
+
+      <section class="panel" id="secSecurity">
+        <div class="panel-head"><h3>Server key</h3></div>
+        <dl class="meta" id="keyMeta"></dl>
+        <p class="dlg-note">The rotation generates a new private key for the server (it never leaves the server). When there are devices it is possible only after the protected unlock (password + the word UNLOCK): every device already has the public key of the server in its configuration, and after the rotation it has to be set up again.</p>
+        <button class="btn inline ghost danger-text" id="rotBtn" type="button">Rotate the server key…</button>
+        <p class="map-note" id="rotInfo"></p>
+      </section>
+
+      <section class="panel" id="secBackup">
+        <div class="panel-head">
+          <h3>Backups of wg0.conf</h3>
+          <button class="btn inline" id="bkNow" type="button">Create backup now</button>
+        </div>
+        <p class="dlg-note">A copy is saved automatically before every change (the latest 30). You can compare a backup with the current configuration and restore it with one click: the restore is applied live and in turn makes a backup of the current state. When there are devices you cannot restore a backup that would change the server settings.</p>
+        <div class="tablewrap">
+          <table class="table" id="bkTable">
+            <thead><tr><th>Date</th><th class="r">Devices</th><th class="r">Size</th><th class="r"></th></tr></thead>
+            <tbody id="bkBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===================== PEER (valori predefiniti dei nuovi dispositivi) ===================== -->
+    <div id="panePeer" role="tabpanel" aria-labelledby="tabPeer" hidden>
+      <section class="panel" id="secClient">
+        <div class="panel-head"><h3>Defaults for new devices</h3></div>
+        <p class="dlg-note">Values written in the configuration (and in the QR code) of every device created or regenerated from here. They can be changed at any time: they apply to <b>new</b> devices and do not change the ones already configured (WireGuard does not allow it: to update a phone already in use you need <em>Regenerate key</em>).</p>
+        <form class="form-grid" id="clientForm" autocomplete="off">
+          <label class="field"><span>DNS (separated by commas, max 4)</span><input id="fDns" type="text" placeholder="192.168.1.1, 192.168.1.2"></label>
+          <label class="field wide"><span>Default AllowedIPs (used if the device does not have its own)</span><input id="fAllowed" type="text" placeholder="0.0.0.0/0"></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Save…</button></div>
+        </form>
+      </section>
+
+      <section class="panel" id="secInherit">
+        <div class="panel-head"><h3>Inherited from the server</h3></div>
+        <p class="dlg-note">These values come from the server and end up in every client configuration: they are not set separately because they must match those of the server, otherwise the VPN would not work. They are changed only in the tab <a href="#server" id="goServer">Server</a> of this page: when there are devices the protected unlock is needed.</p>
+        <dl class="meta" id="inhMeta"></dl>
+      </section>
+
+      <section class="panel" id="secQuality">
+        <div class="panel-head"><h3>Quality monitor</h3></div>
+        <div class="switch-row">
+          <div class="sw-text"><b>Monitor on</b><span>Loss, latency and jitter of every online device (charts in the details of each device).</span></div>
+          <button class="switch" id="qSwitch" type="button" role="switch" aria-checked="true" aria-label="Quality monitor on"></button>
+        </div>
+        <p class="dlg-note">Every few seconds the server sends 3 pings to every online device through the tunnel. When a device goes offline the monitor stops by itself for that host and resumes as soon as it connects again. The pings keep the tunnel “awake”: a phone with the screen off may answer less than usual.</p>
+        <form class="form-grid" id="qualityForm" autocomplete="off">
+          <label class="field"><span>Interval</span>
+            <select class="select" id="qInt"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option></select></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Save interval…</button></div>
+        </form>
+        <p class="map-note" id="qNote"></p>
+      </section>
+    </div>
+
+    <!-- ===================== ACCESSO LDAP / FreeIPA ===================== -->
+    <div id="paneLdap" role="tabpanel" aria-labelledby="tabLdap" hidden>
+      <section class="panel" id="secIdle">
+        <div class="panel-head"><h3>Automatic sign-out</h3></div>
+        <p class="dlg-note">After this time without you using the dashboard (clicks, keys, taps) the session closes and you have to sign in again. The charts that update by themselves do not count as use. One minute before, a notice appears with “Stay signed in”. It applies to all users, LDAP and emergency user included; for LDAP users the 4-hour limit applies in any case.</p>
+        <form class="form-grid" id="idleForm" autocomplete="off">
+          <label class="field"><span>Sign out after</span>
+            <select class="select" id="idleSel"><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="480">8 hours</option><option value="720">12 hours</option></select></label>
+          <div class="form-actions"><button class="btn inline" type="submit">Save…</button></div>
+        </form>
+      </section>
+
+      <section class="panel" id="secLdap">
+        <div class="panel-head"><h3>Sign-in with LDAP / FreeIPA</h3><span class="badge" id="ldBadge"></span></div>
+        <p class="map-note hint" id="ldHint"></p>
+        <p class="dlg-note">With LDAP sign-in on, only the directory users who belong to the <b>authorised group</b> can enter (all administrators). The local users are <b>abolished</b>: only the local emergency user stays, to be used if the directory does not respond. The connection is always encrypted (LDAPS or StartTLS) and the server certificate is always verified.</p>
+        <form class="form-grid" id="ldapForm" autocomplete="off">
+          <label class="field wide"><span>Server (ldaps://host[:port] or ldap://host[:port] with StartTLS)</span><input id="ldUri" type="text" placeholder="ldaps://ipa.example.lan" maxlength="270" spellcheck="false"></label>
+          <label class="field wide"><span>Base DN in which to look for users</span><input id="ldBase" type="text" placeholder="cn=users,cn=accounts,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field"><span>User name attribute</span><input id="ldAttr" type="text" placeholder="uid" maxlength="32" spellcheck="false"></label>
+          <label class="field wide"><span>DN of the authorised group</span><input id="ldGroup" type="text" placeholder="cn=wgdash-admins,cn=groups,cn=accounts,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field wide"><span>DN of the search account (read-only)</span><input id="ldBind" type="text" placeholder="uid=svc-wgdash,cn=sysaccounts,cn=etc,dc=example,dc=lan" maxlength="512" spellcheck="false"></label>
+          <label class="field"><span>Password of the search account</span><input id="ldBindPw" type="password" autocomplete="new-password" maxlength="256" placeholder=""><small class="field-hint" id="ldPwHint"></small></label>
+          <label class="field"><span>Local emergency user</span><select class="select" id="ldEmerg"></select></label>
+          <label class="field wide"><span>Certificate of the CA (PEM) that signed the server certificate</span><textarea class="conf" id="ldCa" rows="5" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea><small class="field-hint" id="ldCaHint"></small></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>LDAP sign-in on</b><span>When it is on, the local users (except the emergency one) can no longer sign in.</span></div>
+          <button class="switch" id="ldSwitch" type="button" role="switch" aria-checked="false" aria-label="LDAP sign-in on"></button>
+        </div>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ldTest" type="button">Test the configuration…</button>
+          <button class="btn inline" id="ldSave" type="button">Save…</button>
+        </div>
+        <p class="map-note">The password of the search account stays on the server in a file readable only by root (<span class="mono">/etc/wgdash/ldap.secret</span>) and is never shown. To turn on LDAP sign-in the test with a user of the group must pass. If you get locked out: <span class="mono">wgdash-passwd --ldap-off</span> as root.</p>
+      </section>
+    </div>
+
+    <!-- ===================== COPIE E REGISTRO FUORI DAL SERVER ===================== -->
+    <div id="paneOff" role="tabpanel" aria-labelledby="tabOff" hidden>
+      <section class="panel" id="secCopy">
+        <div class="panel-head"><h3>Copy of wg0.conf to the NAS</h3><span class="badge" id="ofCopyBadge"></span></div>
+        <p class="dlg-note">Every time the configuration changes, the server saves a copy of it in a folder of the NAS (mounted on the server). The latest copies are kept, the oldest are deleted. If the NAS is not mounted the copy does not start, so it never ends up on the local disk by mistake.</p>
+        <form class="form-grid" id="copyForm" autocomplete="off">
+          <label class="field wide"><span>Destination folder (path on the server)</span><input id="ofDir" type="text" placeholder="/mnt/nas/config/wgdash" maxlength="400" spellcheck="false"></label>
+          <label class="field"><span>Copies to keep</span><input id="ofKeep" type="number" min="5" max="365" value="30"></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>Automatic copy on</b><span>Checks the configuration every 20 seconds and copies it only if it changed.</span></div>
+          <button class="switch" id="ofCopySwitch" type="button" role="switch" aria-checked="false" aria-label="Automatic copy on"></button>
+        </div>
+        <p class="map-note" id="ofCopyState"></p>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ofCopyTest" type="button">Test the folder…</button>
+          <button class="btn inline ghost" id="ofCopyNow" type="button">Copy now…</button>
+        </div>
+        <p class="map-note"><b>Warning:</b> wg0.conf contains the private key of the server and the preshared keys of the devices. Limit access to the NAS folder to administrators only. If the NAS changes the owner of the files (root squash), the copies can still be read only by those who have access to the folder.</p>
+      </section>
+
+      <section class="panel" id="secSyslog">
+        <div class="panel-head"><h3>Change log via syslog</h3><span class="badge" id="ofSlBadge"></span></div>
+        <p class="dlg-note">Every line of the log (changes, sign-ins, failed sign-ins) is also sent to a syslog server, in real time. The log on the server stays as it is. The text travels unencrypted: use it on an internal network you trust.</p>
+        <form class="form-grid" id="slForm" autocomplete="off">
+          <label class="field"><span>Syslog server (name or IP address)</span><input id="ofSlHost" type="text" placeholder="syslog.example.lan" maxlength="253" spellcheck="false"></label>
+          <label class="field"><span>Port</span><input id="ofSlPort" type="number" min="1" max="65535" value="514"></label>
+          <label class="field"><span>Protocol</span><select class="select" id="ofSlProto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+        </form>
+        <div class="switch-row">
+          <div class="sw-text"><b>Sending on</b><span>Classic syslog format (facility local0), accepted by rsyslog, syslog-ng and most log collectors.</span></div>
+          <button class="switch" id="ofSlSwitch" type="button" role="switch" aria-checked="false" aria-label="Syslog sending on"></button>
+        </div>
+        <p class="map-note" id="ofSlState"></p>
+        <div class="lock-actions">
+          <button class="btn inline ghost" id="ofSlTest" type="button">Send a test message…</button>
+        </div>
+      </section>
+      <div class="lock-actions"><button class="btn inline" id="ofSave" type="button">Save…</button></div>
+    </div>
+    <!-- ===================== 8.5.2: TOKEN DI SOLA LETTURA ===================== -->
+    <div id="paneApi" role="tabpanel" aria-labelledby="tabApi" hidden>
+      <section class="panel" id="secToken">
+        <div class="panel-head"><h3>Device names for other programs</h3><span class="badge" id="rtBadge"></span></div>
+        <p class="dlg-note">With this token a monitoring program such as Sondanet can do two things: read <b>the name, the VPN address and the suspended state</b> of every device, and send <b>the apps and sites used most</b>, which show up on the device page (from Sondanet 5.6.0). The token opens nothing else: no keys, notes, routes, settings or changes. There is only one: creating a new one replaces the old one.</p>
+        <form class="form-grid" id="rtForm" autocomplete="off">
+          <label class="field"><span>What it is for (optional)</span><input id="rtLabel" type="text" placeholder="sondanet" maxlength="40" spellcheck="false"></label>
+          <label class="field wide"><span>Addresses it is accepted from (IPs or networks, separated by commas; empty = from any address)</span><input id="rtNets" type="text" placeholder="192.168.1.20" maxlength="400" spellcheck="false"></label>
+        </form>
+        <p class="map-note" id="rtState"></p>
+        <div class="lock-actions">
+          <button class="btn inline" id="rtCreate" type="button">Create the token…</button>
+          <button class="btn inline ghost danger" id="rtRevoke" type="button" hidden>Revoke…</button>
+        </div>
+        <p class="map-note">Address to use in the program: <span class="mono" id="rtUrl"></span>, with the header <span class="mono">Authorization: Bearer</span> followed by the token. Only the fingerprint of the token stays on the server (<span class="mono">/etc/wgdash/readtoken.json</span>): if you lose it, create a new one. Every creation, revocation and attempt with a wrong token ends up in the Log; after too many wrong attempts the address is blocked for a while.</p>
+      </section>
+      <section class="panel" id="secSonda">
+        <div class="panel-head"><h3>Link to Sondanet</h3><span class="badge" id="snBadge"></span></div>
+        <p class="dlg-note">The page of every device shows “Open Sondanet”: it opens the same device in Sondanet, with domains, traffic and blocks.</p>
+        <form class="form-grid" id="snForm" autocomplete="off">
+          <label class="field wide"><span>Address of Sondanet, as you open it in the browser (empty = no link)</span><input id="snUrl" type="text" placeholder="https://192.168.1.20:8443" maxlength="300" spellcheck="false" autocapitalize="off"></label>
+        </form>
+        <div class="lock-actions"><button class="btn inline" id="snSave" type="button">Save…</button></div>
+      </section>
+      <section class="panel" id="secCheckmk">
+        <div class="panel-head"><h3>Node temperature, from Checkmk</h3><span class="badge" id="cmBadge"></span></div>
+        <p class="dlg-note">A virtual machine cannot see the sensors of the computer it runs on. Checkmk already reads them from the Proxmox nodes and knows which node this server is on: wgdash asks it for the processor temperature once a minute, for the <b>Temperature</b> ring of the Overview. If the machine moves to another node, the ring follows it by itself.</p>
+        <form class="form-grid" id="cmForm" autocomplete="off">
+          <label class="field wide"><span>Address of Checkmk with the name of the site (empty = no connection)</span><input id="cmUrl" type="text" placeholder="http://192.168.1.30/monitoring" maxlength="300" spellcheck="false" autocapitalize="off"></label>
+          <label class="field"><span>Automation user</span><input id="cmUser" type="text" placeholder="dashboard" maxlength="64" spellcheck="false" autocapitalize="off"></label>
+          <label class="field"><span>Secret of the user</span><input id="cmSecret" type="password" maxlength="200" autocomplete="new-password"></label>
+          <label class="field wide"><span>Name of this server in Checkmk (empty = I look for it myself)</span><input id="cmHost" type="text" placeholder="vpn-server" maxlength="120" spellcheck="false" autocapitalize="off"></label>
+        </form>
+        <p class="map-note" id="cmState"></p>
+        <div class="lock-actions"><button class="btn inline" id="cmSave" type="button">Test and save…</button><button class="btn inline ghost danger" id="cmOff" type="button" hidden>Remove the connection…</button></div>
+        <p class="map-note">All it takes is an automation user with the role <b>Guest user</b>, which can only look. The secret stays on the server in a file readable only by root (<span class="mono">/etc/wgdash/checkmk.json</span>) and never comes back to this page.</p>
+      </section>
+    </div>
+  </main>
+
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <form method="dialog" id="dlgForm" autocomplete="off">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="form-error" id="dlgErr" role="alert" hidden></div>
+      <div class="dlg-actions" id="dlgActions"></div>
+    </form>
+  </dialog>
+
+  <footer>The changes are recorded in <span class="mono">/var/log/wgdash-audit.log</span> (without keys) · backups in <span class="mono">/var/backups/wgdash</span></footer>
+
+  <script src="/en/common.js"></script>
+  <script src="/en/mutate.js"></script>
+  <script src="/en/settings.js"></script>
+</body>
+</html>

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panoramica · VPN WireGuard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, vai alla Panoramica"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Cerca o fai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Cerca o fai…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sezioni">
+      <a class="nav-link active" href="/" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Panoramica</span></a>
+      <a class="nav-link" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dispositivi</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Mappa</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistiche</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Velocità</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Registro</span></a>
+        <a class="nav-link" href="/settings.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Impostazioni</span></a>
+      </div>
+      <button class="nav-link nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Altro</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connessione…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Cambia tema" title="Cambia tema"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Esci" title="Esci"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="wall-bar" id="wallBar"><span class="num" id="wallClock"></span><button class="btn inline ghost sm" id="wallExit" type="button">Esci</button></div>
+
+  <main class="wide ov">
+    <div class="page-head tight">
+      <div><h1 id="title" aria-live="polite">In attesa dei dati…</h1><p class="sub" id="subtitle"></p></div>
+      <dl class="nums" aria-label="Riepilogo">
+        <div><dt>Collegati</dt><dd id="sOn">–</dd></div>
+        <div><dt>Download ora</dt><dd class="down" id="sDown">–</dd></div>
+        <div><dt>Upload ora</dt><dd class="up" id="sUp">–</dd></div>
+        <div><dt>Ultime 24 ore</dt><dd id="sT24">–</dd></div>
+        <div><dt>Ultimi 7 giorni</dt><dd id="sT7">–</dd></div>
+      </dl>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+    <ul class="watch" id="watch" aria-label="Da guardare" hidden></ul>
+
+    <div class="ov-top">
+      <section class="ov-scene" aria-label="Dove sono i dispositivi collegati">
+        <div class="scene" id="mapPanel">
+          <div class="scene-box" id="sceneBox"></div>
+          <div class="hud" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="hud-read num" id="hudRead" aria-hidden="true"></div>
+          <p class="scene-say" id="sceneMore"></p>
+          <div class="scene-zoom" role="group" aria-label="Zoom"><button type="button" id="sIn" aria-label="Avvicina" title="Avvicina (Ctrl e rotella)">+</button><button type="button" id="sOut" aria-label="Allontana" title="Allontana">−</button><button type="button" id="sReset" aria-label="Vista iniziale" title="Vista iniziale">⟲</button></div>
+        </div>
+        <div class="scene orbit" id="orbitPanel">
+          <div class="orbit-box" id="orbitBox" data-fit="1"></div>
+          <p class="scene-say" id="orbitMore"></p>
+        </div>
+        <div class="ov-tools">
+          <div class="seg" id="viewSeg" role="group" aria-label="Cosa mostrare"><button type="button" data-v="map" title="Trascina per girare la mappa. Un cerchio tratteggiato è una zona stimata dall'indirizzo IP, il mirino è la posizione mandata dal telefono">Mappa 3D</button><button type="button" data-v="orbit" title="Più un dispositivo è vicino al server, più risponde in fretta">Orbita</button></div>
+          <div class="seg" id="placeSeg" role="group" aria-label="Zona"><button type="button" data-p="auto" title="L'Italia; il mondo quando qualcuno è collegato dall'estero">Auto</button><button type="button" data-p="italy">Italia</button><button type="button" data-p="world">Mondo</button></div>
+          <button class="ov-wall" id="wallBtn" type="button" title="Tutto schermo, senza menu: per un monitor o un tablet sempre acceso">A parete</button>
+        </div>
+      </section>
+
+      <section class="panel ov-live" aria-labelledby="liveT">
+        <div class="panel-head"><h3 id="liveT">Collegati adesso</h3><a class="ov-more" href="/devices.html">Tutti i dispositivi</a></div>
+        <ul class="live-list" id="liveList"></ul>
+        <p class="live-off" id="liveOff"></p>
+      </section>
+    </div>
+
+    <div class="ov-low" id="low">
+      <section class="panel ov-flow" aria-label="Nel tempo">
+        <div class="panel-head"><h3>Nel tempo</h3>
+          <div class="seg-row"><div class="seg" id="kindSeg" role="group" aria-label="Cosa mostrare nel tempo"><button type="button" data-k="traffic">Traffico</button><button type="button" data-k="there">Collegati</button></div>
+          <div class="seg" id="pieSeg" role="group" aria-label="Periodo"><button type="button" data-d="1">24 ore</button><button type="button" data-d="7">7 giorni</button><button type="button" data-d="30">30 giorni</button></div></div></div>
+        <p class="tl-legend" id="flowLeg"><span><i class="lg d"></i>Download</span><span><i class="lg u"></i>Upload</span></p>
+        <div class="ov-time" id="flow"></div>
+        <div class="ov-time" id="there" hidden></div>
+      </section>
+      <section class="panel ov-who" id="who"></section>
+      <section class="panel rings mini" id="rings" aria-label="Come sta la macchina del server VPN"><div class="panel-head"><h3>Server VPN</h3><a class="ov-more" href="/server.html">Dettagli</a></div></section>
+    </div>
+  </main>
+
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <form method="dialog" id="dlgForm" autocomplete="off">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="form-error" id="dlgErr" role="alert" hidden></div>
+      <div class="dlg-actions" id="dlgActions"></div>
+    </form>
+  </dialog>
+
+  <footer>
+    Valori aggiornati ogni secondo, curve ogni minuto. Download e upload dal punto di vista del dispositivo.
+    Mappa 3D: contiene dati Copernicus Sentinel modificati (ESA WorldCover 2021), rilievo Mapzen Terrain Tiles, mondo NASA Blue Marble e Black Marble. Nomi dei luoghi: GeoNames. Posizione degli IP: DB-IP.
+  </footer>
+
+  <script src="/common.js"></script>
+  <script src="/scene.js"></script>
+  <script src="/orbit.js"></script>
+  <script src="/pies.js"></script>
+  <script src="/rings.js"></script>
+  <script src="/lanes.js"></script>
+  <script src="/timeline.js"></script>
+  <script src="/vendor/nacl.min.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="/mutate.js"></script>
+  <script src="/peer-actions.js"></script>
+  <script src="/panel.js"></script>
+  <script src="/overview.js"></script>
+</body>
+</html>

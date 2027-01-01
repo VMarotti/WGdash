@@ -1,0 +1,3305 @@
+#!/usr/bin/env python3
+"""wgdash-helper - piccolo servizio (root) che modifica wg0.conf per conto della dashboard.
+
+La dashboard web gira senza privilegi e non può scrivere la configurazione: può solo
+chiedere a questo helper, tramite un socket Unix (/run/wgdash/helper.sock, leggibile solo
+dall'utente "wgdash"), UNA delle operazioni in OPS, tutte con parametri validati:
+
+    add_peer / rename_peer / remove_peer / set_note
+    set_client_routes            memorizza gli AllowedIPs lato client (split tunnel) di un dispositivo
+    suspend_peer / resume_peer   (il blocco [Peer] viene commentato con "#~ ": wg-quick lo ignora
+                                  anche al riavvio, ma nome, IP e note restano nel file)
+    rekey_peer                   sostituisce chiave pubblica e PSK di un dispositivo
+    rotate_psk                   sostituisce solo la PSK di un dispositivo
+    set_peer_ip                  cambia l'indirizzo VPN di un dispositivo
+    bulk_peers                   sospendi / riattiva / rimuovi più dispositivi con una sola modifica
+    subnet_plan / set_subnet     anteprima e cambio della rete di wg0 (rinumera i dispositivi)
+    user_*                       utenti della dashboard (/etc/wgdash/users.json): elenco, crea, password, elimina
+    ldap_*                       accesso LDAP/FreeIPA: login, lettura e salvataggio delle impostazioni, prova, membri del gruppo
+    set_server                   MTU dell'interfaccia e keepalive dei peer (applicati a caldo)
+    set_settings                 valori predefiniti per i nuovi dispositivi (/etc/wgdash/settings.json)
+    rotate_server_key            genera una nuova chiave privata del server (non esce mai da qui)
+    backup_*                     elenco, differenze, ripristino, eliminazione dei backup di wg0.conf
+    offsite_*                    copie di wg0.conf su una cartella del NAS e invio del registro a un server syslog
+    checkmk_*                    temperatura del nodo Proxmox letta da Checkmk (indirizzo, utente e segreto stanno solo qui)
+
+Per ogni modifica: backup di wg0.conf, controllo con `wg-quick strip`, scrittura atomica,
+applicazione a caldo con `wg syncconf` (le sessioni degli altri peer non si interrompono),
+ripristino automatico del backup se qualcosa fallisce, riga nel registro di audit.
+Le chiavi private dei client non passano mai di qui: arriva solo la chiave pubblica.
+"""
+import base64
+import collections
+import difflib
+import hashlib
+import shlex
+import binascii
+import grp
+import gzip
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import zlib
+
+CONF = os.environ.get("WGDASH_CONF", "/etc/wireguard/wg0.conf")
+IFACE = os.environ.get("WGDASH_IFACE", "wg0")
+WG = os.environ.get("WGDASH_WG", "wg")
+WGQUICK = os.environ.get("WGDASH_WGQUICK", "wg-quick")
+NAMES_CMD = os.environ.get("WGDASH_NAMES_CMD", "/usr/sbin/wgdash-names")
+SOCK = os.environ.get("WGDASH_SOCK", "/run/wgdash/helper.sock")
+WEB_USER = os.environ.get("WGDASH_WEB_USER", "wgdash")
+BACKUP_DIR = os.environ.get("WGDASH_BACKUP_DIR", "/var/backups/wgdash")
+AUDIT = os.environ.get("WGDASH_AUDIT", "/var/log/wgdash-audit.log")
+PEER_KEEPALIVE = os.environ.get("WGDASH_PEER_KEEPALIVE", "25")   # keepalive scritto nei nuovi [Peer] del server
+KEEP_BACKUPS = 30
+IP_BIN = os.environ.get("WGDASH_IP", "ip")
+VPN_STATE = os.environ.get("WGDASH_VPN_STATE", "/var/lib/wgdash-helper/vpn.json")
+VPN_DURATIONS = (3600, 10800, 43200, 86400, 259200, 604800, 1296000, 0)    # 0 = fino a nuovo ordine
+LOCK = threading.RLock()
+SETTINGS_FILE = os.environ.get("WGDASH_SETTINGS", "/etc/wgdash/settings.json")
+OFFSITE_FILE = os.environ.get("WGDASH_OFFSITE", "/etc/wgdash/offsite.json")
+READTOKEN_FILE = os.environ.get("WGDASH_READTOKEN", "/etc/wgdash/readtoken.json")     # 8.5.2: impronta del token di sola lettura
+CHECKMK_FILE = os.environ.get("WGDASH_CHECKMK", "/etc/wgdash/checkmk.json")           # 9.3: da dove si legge la temperatura del nodo (solo root)
+OFFSITE_NOMOUNT = os.environ.get("WGDASH_OFFSITE_NOMOUNTCHECK") == "1"     # solo per i test: in produzione la cartella deve stare su un montaggio
+BACKUP_RE = re.compile(r"wg0\.conf\.\d{8}-\d{6}(\.\d+)?")
+NOTE_RE = re.compile(r"^[^\x00-\x1f\x7f]{0,120}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+\-]{0,39}$")
+
+
+class Fail(Exception):
+    """Errore da mostrare all'utente (in italiano)."""
+
+
+# ----------------------------------------------------------------------------
+# lettura/modifica del file senza perdere nulla di quello che c'è dentro
+# ----------------------------------------------------------------------------
+def split_sections(text):
+    """Divide il file in sezioni [..]. Concatenando i pezzi si riottiene il testo identico."""
+    sections, cur = [], {"kind": "pre", "lines": []}
+    for line in text.splitlines(keepends=True):
+        s = line.strip().lower()
+        if s.startswith("[") or s == "#~ [peer]":
+            sections.append(cur)
+            kind = "peer" if s == "[peer]" else ("susp" if s == "#~ [peer]" else "other")
+            cur = {"kind": kind, "lines": [line]}
+        else:
+            cur["lines"].append(line)
+    sections.append(cur)
+    return sections
+
+
+def join_sections(sections):
+    return "".join("".join(s["lines"]) for s in sections)
+
+
+def unprefix(line):
+    if line.startswith("#~ "):
+        return line[3:]
+    if line.startswith("#~"):
+        return line[2:]
+    return line
+
+
+def prefix(line):
+    return line if not line.strip() else "#~ " + line
+
+
+def is_peer(sec):
+    return sec["kind"] in ("peer", "susp")
+
+
+def plain_lines(sec):
+    return [unprefix(l) for l in sec["lines"]] if sec["kind"] == "susp" else list(sec["lines"])
+
+
+def store_lines(sec, lines):
+    sec["lines"] = [prefix(l) for l in lines] if sec["kind"] == "susp" else lines
+
+
+def last_content(lines):
+    i = len(lines) - 1
+    while i > 0 and not lines[i].strip():
+        i -= 1
+    return i
+
+
+def set_kv(lines, key, value):
+    """Imposta (o toglie, se value è None) una riga 'Chiave = valore' in una lista di righe."""
+    for i, raw in enumerate(lines):
+        t = raw.strip()
+        if "=" in t and not t.startswith("#") and t.split("=", 1)[0].strip() == key:
+            if value is None:
+                del lines[i]
+            else:
+                lines[i] = "%s = %s\n" % (key, value)
+            return
+    if value is not None:
+        lines.insert(last_content(lines) + 1, "%s = %s\n" % (key, value))
+
+
+def set_comment(lines, key, value):
+    for i, raw in enumerate(lines):
+        t = raw.strip()
+        if t.startswith("#") and t.lstrip("#").strip().lower().startswith(key) and "=" in t:
+            if value is None:
+                del lines[i]
+            else:
+                lines[i] = "# %s = %s\n" % (key, value)
+            return
+    if value is not None:
+        lines.insert(1, "# %s = %s\n" % (key, value))
+
+
+def peer_info(sec):
+    info = {"name": None, "key": None, "psk": None, "allowed": None, "note": None, "keepalive": None, "routes": None,
+            "suspended": sec["kind"] == "susp"}
+    for raw in plain_lines(sec)[1:]:
+        line = raw.strip()
+        if line.startswith("#"):
+            body = line.lstrip("#").strip()
+            if body.lower().startswith("friendly_name"):
+                info["name"] = body.split("=", 1)[-1].strip()
+            elif body.lower().startswith("note") and "=" in body:
+                info["note"] = body.split("=", 1)[-1].strip()
+            elif body.lower().startswith("client_allowed_ips") and "=" in body:
+                info["routes"] = body.split("=", 1)[-1].strip()
+        elif "=" in line:
+            k, v = (x.strip() for x in line.split("=", 1))
+            if k == "PublicKey":
+                info["key"] = v
+            elif k == "PresharedKey":
+                info["psk"] = v
+            elif k == "AllowedIPs":
+                info["allowed"] = v
+            elif k == "PersistentKeepalive":
+                info["keepalive"] = v
+    return info
+
+
+def interface_section(sections):
+    for sec in sections:
+        if sec["kind"] == "other" and sec["lines"][0].strip().lower() == "[interface]":
+            return sec
+    raise Fail("Sezione [Interface] non trovata in wg0.conf.")
+
+
+def interface_network(sections):
+    for sec in sections:
+        if sec["kind"] == "other" and sec["lines"][0].strip().lower() == "[interface]":
+            for raw in sec["lines"]:
+                if raw.strip().startswith("Address") and "=" in raw:
+                    for part in raw.split("=", 1)[1].split(","):
+                        try:
+                            iface = ipaddress.ip_interface(part.strip())
+                        except ValueError:
+                            continue
+                        if iface.version == 4:
+                            return iface
+    raise Fail("Indirizzo dell'interfaccia non trovato in wg0.conf.")
+
+
+# ----------------------------------------------------------------------------
+# validazione
+# ----------------------------------------------------------------------------
+def has_hidden_chars(value):
+    """True se il testo contiene caratteri di controllo, separatori di riga/paragrafo o di direzione (Unicode):
+    str.splitlines() e molti editor li trattano come 'a capo' o li nascondono, quindi non devono finire nel file."""
+    return any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn") for ch in value)
+
+
+def check_key(value, what):
+    if not isinstance(value, str) or len(value) != 44 or not value.endswith("="):
+        raise Fail("%s non valida." % what)
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise Fail("%s non valida." % what)
+    if len(raw) != 32 or raw == bytes(32):
+        raise Fail("%s non valida." % what)
+    if base64.b64encode(raw).decode() != value:        # codifica non canonica: stessi byte, testo diverso
+        raise Fail("%s non valida." % what)
+    return value
+
+
+def check_name(value):
+    if not isinstance(value, str) or has_hidden_chars(value.strip()) or not NAME_RE.fullmatch(value.strip()):
+        raise Fail("Nome non valido: usa fino a 40 caratteri tra lettere, numeri, spazio e . _ ( ) + -")
+    return value.strip()
+
+
+def run(cmd, data=None):
+    return subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=20)
+
+
+def server_public_key():
+    r = run([WG, "show", IFACE, "public-key"])
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+# ----------------------------------------------------------------------------
+# applicazione sicura della modifica
+# ----------------------------------------------------------------------------
+def backup():
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+    dest = os.path.join(BACKUP_DIR, "wg0.conf." + time.strftime("%Y%m%d-%H%M%S"))
+    n = 0
+    while os.path.exists(dest + ("" if n == 0 else ".%d" % n)):
+        n += 1
+    dest += "" if n == 0 else ".%d" % n
+    shutil.copy2(CONF, dest)
+    os.chmod(dest, 0o600)
+    with open(dest, "rb") as f:
+        os.fsync(f.fileno())
+    old = sorted(f for f in os.listdir(BACKUP_DIR) if f.startswith("wg0.conf."))
+    for f in old[:-KEEP_BACKUPS]:
+        os.remove(os.path.join(BACKUP_DIR, f))
+    return dest
+
+
+def flush(f):
+    """Porta davvero su disco il file appena scritto, prima di metterlo al posto di quello vecchio: su XFS, dopo uno
+    spegnimento brusco, senza questo passo il file nuovo puo' ritrovarsi vuoto (e senza wg0.conf la VPN non riparte)."""
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def write_conf(text):
+    tmp = os.path.join(os.path.dirname(CONF), "wgdashnew.conf")     # nome valido per wg-quick (max 15 caratteri)
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+        flush(f)
+    return tmp
+
+
+def strip_conf(path):
+    r = run([WGQUICK, "strip", path])
+    if r.returncode != 0 or "[Interface]" not in r.stdout:
+        raise Fail("La nuova configurazione non è valida: " + (r.stderr.strip().splitlines() or ["errore sconosciuto"])[-1])
+    return r.stdout
+
+
+def iface_up():
+    return run([WG, "show", IFACE]).returncode == 0
+
+
+def apply_text(new_text):
+    """Backup -> controllo -> scrittura atomica -> syncconf. Se fallisce, ripristina.
+    Se l'interfaccia è disattivata (vedi vpn_disable) il file viene aggiornato senza syncconf."""
+    bkp = backup()
+    tmp = write_conf(new_text)
+    live = iface_up()
+    try:
+        stripped = strip_conf(tmp)
+        os.replace(tmp, CONF)
+        os.chmod(CONF, 0o600)
+        if live:
+            r = run([WG, "syncconf", IFACE, "/dev/stdin"], stripped)
+            if r.returncode != 0:
+                raise Fail("Applicazione a caldo fallita: " + (r.stderr.strip() or "errore sconosciuto"))
+    except Exception:
+        # ripristino: file originale e stato in esecuzione
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            shutil.copy2(bkp, CONF)
+            os.chmod(CONF, 0o600)
+            if live:
+                run([WG, "syncconf", IFACE, "/dev/stdin"], strip_conf(CONF))
+        except Exception:  # noqa: BLE001
+            audit("-", "RIPRISTINO FALLITO", "controlla %s e %s" % (CONF, bkp))
+        raise
+    try:
+        run([NAMES_CMD])        # aggiorna l'elenco nomi usato dalla dashboard
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def clean_line(value):
+    """Una riga di registro non può contenere a capo (neanche Unicode): niente righe false."""
+    return "".join(" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in str(value))[:300]
+
+
+def audit(actor, action, detail):
+    try:
+        fd = os.open(AUDIT, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write("%s  %-12s %-14s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), clean_line(actor)[:64], clean_line(action)[:32],
+                                              clean_line(detail)))
+    except OSError:
+        pass
+    try:
+        syslog_enqueue(actor, action, detail)
+    except Exception:  # noqa: BLE001  (il registro locale non deve mai dipendere dall'invio remoto)
+        pass
+
+
+# ----------------------------------------------------------------------------
+# operazioni
+# ----------------------------------------------------------------------------
+def load():
+    with open(CONF, encoding="utf-8") as f:
+        text = f.read()
+    return text, split_sections(text)
+
+
+def all_peers(sections):
+    return [s for s in sections if is_peer(s)]
+
+
+_unlock = {"until": 0.0, "by": ""}
+PEER_HDR_RE = re.compile(r"(?im)^[ \t]*(?:#~[ \t]*)?\[[ \t]*peer\b")
+
+
+def peer_count(text, sections):
+    """Quanti dispositivi esistono. Il conteggio e' volutamente prudente (il piu' alto tra tre): peer attivi e sospesi
+    letti dal file, ogni riga che somigli a un'intestazione [Peer] (anche scritta in modo insolito) e peer presenti
+    nell'interfaccia in esecuzione."""
+    n_file = max(sum(1 for s in sections if is_peer(s)), len(PEER_HDR_RE.findall(text)))
+    n_live = 0
+    try:
+        r = run([WG, "show", IFACE, "peers"])
+        if r.returncode == 0:
+            n_live = len(r.stdout.split())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    n = max(n_file, n_live)
+    if n == 0:
+        _unlock["until"] = 0.0          # senza dispositivi non esiste nessuna finestra di sblocco (e non deve rivivere dopo)
+    return n
+
+
+def lock_message(n):
+    return ("Impostazioni del server bloccate: %s. Per modificarle devi prima eliminare tutti i dispositivi oppure "
+            "usare lo sblocco protetto." % ("esiste 1 dispositivo" if n == 1 else "esistono %d dispositivi" % n))
+
+
+# Sblocco protetto: con dei dispositivi presenti le impostazioni del server si possono cambiare solo dentro una
+# finestra temporizzata aperta con password + parola SBLOCCO. Resta solo in memoria dell'helper: un riavvio
+# dell'helper richiude tutto. La finestra si chiude da sola dopo la prima modifica riuscita o alla scadenza.
+UNLOCK_SECONDS = max(30, min(3600, int(os.environ.get("WGDASH_UNLOCK_SECONDS", "600") or 600)))
+UNLOCK_WORD = "SBLOCCO"
+
+
+def unlock_left():
+    return max(0, int(_unlock["until"] - time.monotonic() + 0.999)) if _unlock["until"] > time.monotonic() else 0
+
+
+def relock(actor, why):
+    if _unlock["until"] > time.monotonic():
+        _unlock["until"] = 0.0
+        audit(actor, "lock_server", why)
+
+
+def require_unlocked(text, sections):
+    """Le impostazioni del server (endpoint, porta, keepalive, MTU, chiave) non si toccano finche' esiste anche un solo
+    dispositivo, salvo la finestra di sblocco protetto. Il controllo e' qui, dentro l'helper e sotto LOCK."""
+    n = peer_count(text, sections)
+    if n and not unlock_left():
+        raise Fail(lock_message(n))
+
+
+def require_no_peers(text, sections):
+    """La rete della VPN (indirizzo del server) si cambia solo senza dispositivi: nemmeno lo sblocco la libera."""
+    n = peer_count(text, sections)
+    if n:
+        raise Fail("La rete della VPN si cambia solo senza dispositivi (lo sblocco non la riguarda): %s. "
+                   "Elimina prima tutti i dispositivi." % ("esiste 1 dispositivo" if n == 1 else "esistono %d dispositivi" % n))
+
+
+def op_unlock_server(req):
+    if req.get("confirm") != UNLOCK_WORD:
+        raise Fail("Per sbloccare scrivi esattamente %s." % UNLOCK_WORD)
+    text, sections = load()
+    n = peer_count(text, sections)
+    if not n:
+        raise Fail("Le impostazioni sono gia' modificabili: non esiste nessun dispositivo.")
+    _unlock["until"] = time.monotonic() + UNLOCK_SECONDS
+    _unlock["by"] = str(req.get("actor", "?"))[:64]
+    audit(req.get("actor", "?"), "unlock_server", "sbloccate per %d secondi con %d dispositivi presenti" % (UNLOCK_SECONDS, n))
+    return {"unlock_left": unlock_left()}
+
+
+def op_lock_server(req):
+    relock(req.get("actor", "?"), "richiuso a mano")
+    return {"unlock_left": 0}
+
+
+def settings_read():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+IPV4_RE = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
+
+
+def parse_ip4(value, what="Indirizzo IP"):
+    if not isinstance(value, str) or has_hidden_chars(value) or not IPV4_RE.fullmatch(value.strip()):
+        raise Fail("%s non valido." % what)
+    try:
+        return ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        raise Fail("%s non valido." % what)
+
+
+def is_host(net, ip):
+    """True se ip è un indirizzo assegnabile a un dispositivo (nella rete, né indirizzo di rete né broadcast)."""
+    if ip not in net:
+        return False
+    if net.prefixlen >= 31:
+        return True
+    return ip != net.network_address and ip != net.broadcast_address
+
+
+def op_add(req):
+    name = check_name(req.get("name"))
+    pub = check_key(req.get("public_key"), "Chiave pubblica")
+    psk = check_key(req.get("preshared_key"), "Chiave condivisa (PSK)")
+    routes = check_routes(req.get("client_allowed_ips"))
+    text, sections = load()
+    peer_count(text, sections)          # a zero dispositivi azzera un'eventuale finestra di sblocco rimasta aperta
+    peers = [peer_info(s) for s in all_peers(sections)]
+    if any(p["key"] == pub for p in peers) or pub == server_public_key():
+        raise Fail("Questa chiave pubblica è già in uso.")
+    if any((p["name"] or "").lower() == name.lower() for p in peers):
+        raise Fail("Esiste già un dispositivo con questo nome.")
+    net, used = ip_usage(sections)
+    cap = max_peers(net)
+    if len(peers) >= cap:
+        raise Fail("Hai raggiunto il numero massimo di dispositivi (%d) consentito dalla rete %s. Per averne di più serve una rete più grande." % (cap, net.network))
+    wanted = req.get("ip")
+    if wanted not in (None, ""):
+        ip = parse_ip4(wanted)
+        if not is_host(net.network, ip):
+            raise Fail("L'indirizzo deve appartenere alla subnet %s (da %s a %s)." % (
+                net.network, net.network.network_address + 1, net.network.broadcast_address - 1))
+        if ip in used:
+            raise Fail("L'indirizzo %s è già in uso (%s)." % (ip, used[ip]))
+    else:
+        ip = next((h for h in net.network.hosts() if h not in used), None)
+        if ip is None:
+            raise Fail("Nessun indirizzo libero nella subnet %s." % net.network)
+    ka = default_peer_keepalive(sections)
+    block = ["[Peer]\n", "# friendly_name = %s\n" % name]
+    if routes:
+        block.append("# client_allowed_ips = %s\n" % routes)
+    block += ["PublicKey = %s\n" % pub, "PresharedKey = %s\n" % psk, "AllowedIPs = %s/32\n" % ip]
+    if ka and ka != "0":
+        block.append("PersistentKeepalive = %s\n" % ka)
+    base = text if text.endswith("\n") else text + "\n"
+    new_text = base.rstrip("\n") + "\n\n" + "".join(block)
+    apply_text(new_text)
+    audit(req.get("actor", "?"), "add_peer", "%s %s key=%s... routes=%s" % (name, ip, pub[:8], routes or "predefinito"))
+    return {"name": name, "ip": str(ip), "client_allowed_ips": routes}
+
+
+def find_peer(sections, key):
+    for s in sections:
+        if is_peer(s) and peer_info(s)["key"] == key:
+            return s
+    raise Fail("Dispositivo non trovato.")
+
+
+def op_rename(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    name = check_name(req.get("name"))
+    text, sections = load()
+    target = find_peer(sections, key)
+    old = peer_info(target)["name"] or "(senza nome)"
+    for s in all_peers(sections):
+        if s is not target and (peer_info(s)["name"] or "").lower() == name.lower():
+            raise Fail("Esiste già un dispositivo con questo nome.")
+    lines = plain_lines(target)
+    set_comment(lines, "friendly_name", name)
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "rename_peer", "%s -> %s key=%s..." % (old, name, key[:8]))
+    return {"name": name}
+
+
+def ip_usage(sections):
+    """(interfaccia del server, {ip: chi lo usa}) - include anche i dispositivi sospesi."""
+    net = interface_network(sections)
+    used = {net.ip: "indirizzo del server"}
+    for s in all_peers(sections):
+        p = peer_info(s)
+        for part in (p["allowed"] or "").split(","):
+            try:
+                used[ipaddress.ip_interface(part.strip()).ip] = p["name"] or "un altro dispositivo"
+            except ValueError:
+                pass
+    return net, used
+
+
+def op_ip_plan(req):
+    text, sections = load()
+    net, used = ip_usage(sections)
+    hosts = net.network.hosts()
+    free = next((h for h in hosts if h not in used), None)
+    return {"subnet": str(net.network), "server": str(net.ip), "suggested": str(free) if free else None,
+            "max_peers": max_peers(net), "peer_count": len(all_peers(sections)),
+            "taken": sorted(({"ip": str(i), "name": n} for i, n in used.items()), key=lambda x: ipaddress.ip_address(x["ip"]))}
+
+
+def check_routes(value):
+    """AllowedIPs lato client: elenco di reti IPv4/IPv6 separate da virgola. Vuoto = usa il predefinito."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > 600:
+        raise Fail("AllowedIPs non validi.")
+    nets = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(str(ipaddress.ip_network(part, strict=False)))
+        except ValueError:
+            raise Fail("Rete non valida in AllowedIPs: %s" % part[:40])
+    if len(nets) > 64:
+        raise Fail("AllowedIPs: massimo 64 reti.")
+    return ", ".join(nets)
+
+
+def op_client_routes(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    routes = check_routes(req.get("client_allowed_ips"))
+    text, sections = load()
+    target = find_peer(sections, key)
+    lines = plain_lines(target)
+    set_comment(lines, "client_allowed_ips", routes or None)
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "client_routes", "%s -> %s" % (peer_info(target)["name"], routes or "predefinito"))
+    return {"client_allowed_ips": routes}
+
+
+def op_note(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    note = req.get("note")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or has_hidden_chars(note.strip()) or not NOTE_RE.fullmatch(note.strip()):
+        raise Fail("Nota non valida: massimo 120 caratteri, su una sola riga.")
+    note = note.strip()
+    text, sections = load()
+    target = find_peer(sections, key)
+    lines = plain_lines(target)
+    set_comment(lines, "note", note or None)
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "set_note", "%s key=%s..." % (peer_info(target)["name"], key[:8]))
+    return {"note": note}
+
+
+def op_remove(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    text, sections = load()
+    target = find_peer(sections, key)
+    info = peer_info(target)
+    sections.remove(target)
+    new_text = join_sections(sections).rstrip("\n") + "\n"
+    apply_text(new_text)
+    audit(req.get("actor", "?"), "remove_peer", "%s %s key=%s..." % (info["name"], info["allowed"], key[:8]))
+    return {"removed": info["name"]}
+
+
+def op_suspend(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    text, sections = load()
+    target = find_peer(sections, key)
+    if target["kind"] == "susp":
+        raise Fail("Il dispositivo è già sospeso.")
+    lines = target["lines"]
+    end = last_content(lines)
+    target["lines"] = [prefix(l) if i <= end else l for i, l in enumerate(lines)]
+    target["kind"] = "susp"
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "suspend_peer", "%s key=%s..." % (peer_info(target)["name"], key[:8]))
+    return {"suspended": True}
+
+
+def op_resume(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    text, sections = load()
+    target = find_peer(sections, key)
+    if target["kind"] != "susp":
+        raise Fail("Il dispositivo non è sospeso.")
+    target["lines"] = plain_lines(target)
+    target["kind"] = "peer"
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "resume_peer", "%s key=%s..." % (peer_info(target)["name"], key[:8]))
+    return {"suspended": False}
+
+
+def op_rekey(req):
+    old = check_key(req.get("public_key"), "Chiave pubblica attuale")
+    new = check_key(req.get("new_public_key"), "Nuova chiave pubblica")
+    psk = check_key(req.get("preshared_key"), "Nuova chiave condivisa (PSK)")
+    text, sections = load()
+    target = find_peer(sections, old)
+    if new == old or any(peer_info(s)["key"] == new for s in all_peers(sections)) or new == server_public_key():
+        raise Fail("La nuova chiave pubblica è già in uso.")
+    lines = plain_lines(target)
+    set_kv(lines, "PublicKey", new)
+    set_kv(lines, "PresharedKey", psk)
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "rekey_peer", "%s key=%s... -> %s..." % (peer_info(target)["name"], old[:8], new[:8]))
+    return {"name": peer_info(target)["name"]}
+
+
+# ---------------------------- impostazioni del server ----------------------------
+def default_peer_keepalive(sections):
+    """Keepalive del server: il valore scelto dalla dashboard (commento in [Interface]); altrimenti il più usato dai
+    peer già presenti; altrimenti il predefinito."""
+    for raw in interface_section(sections)["lines"]:
+        t = raw.strip().lstrip("#").strip()
+        if raw.strip().startswith("#") and t.lower().startswith("wgdash_peer_keepalive") and "=" in t:
+            v = t.split("=", 1)[1].strip()
+            if v.isdigit():
+                return v
+    seen = collections.Counter(p["keepalive"] for p in (peer_info(s) for s in all_peers(sections))
+                               if p["keepalive"] and p["keepalive"].isdigit())
+    if seen:
+        return seen.most_common(1)[0][0]
+    return PEER_KEEPALIVE
+
+
+def conf_mtu(sections):
+    for raw in interface_section(sections)["lines"]:
+        t = raw.strip()
+        if t.lower().startswith("mtu") and "=" in t and not t.startswith("#"):
+            try:
+                return int(t.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+MSS_RE = re.compile(r"(--set-mss\s+)(\d+)")
+SAFE_ARG = re.compile(r"[A-Za-z0-9_:%./,=+-]{1,80}")
+
+
+def clamp_lines(sections):
+    out = []
+    for raw in interface_section(sections)["lines"]:
+        t = raw.strip()
+        if t.split("=", 1)[0].strip() in ("PostUp", "PostDown", "PreUp", "PreDown") and "TCPMSS" in t and MSS_RE.search(t):
+            out.append(t)
+    return out
+
+
+def update_clamp_live(old_cmds, new_mss):
+    """Sostituisce a caldo la regola TCPMSS (best effort). Ritorna True se tutto è andato a buon fine."""
+    ok = True
+    for line in old_cmds:
+        body = line.split("=", 1)[1].strip().replace("%i", IFACE)
+        for cmd in (c.strip() for c in body.split(";") if "TCPMSS" in c):
+            try:
+                argv = shlex.split(cmd)
+            except ValueError:
+                ok = False
+                continue
+            if not argv or os.path.basename(argv[0]) not in ("iptables", "ip6tables") or "-A" not in argv:
+                continue
+            if not all(SAFE_ARG.fullmatch(a) for a in argv[1:]):
+                ok = False
+                continue
+            if "--set-mss" not in argv:
+                continue
+            new_argv = list(argv)
+            new_argv[argv.index("--set-mss") + 1] = str(new_mss)
+            check = [("-C" if a == "-A" else a) for a in new_argv]
+            if run(check).returncode == 0:
+                continue                                  # la regola giusta c'è già
+            delete = [("-D" if a == "-A" else a) for a in argv]
+            run(delete)                                   # se la vecchia non c'è, pazienza
+            if run(new_argv).returncode != 0:
+                ok = False
+    return ok
+
+
+def conf_listen_port(sections):
+    for raw in interface_section(sections)["lines"]:
+        t = raw.strip()
+        if t.lower().startswith("listenport") and "=" in t and not t.startswith("#"):
+            try:
+                return int(t.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def op_get_server(req):
+    text, sections = load()
+    n = peer_count(text, sections)
+    return {"mtu_conf": conf_mtu(sections), "listen_port": conf_listen_port(sections), "peer_keepalive": default_peer_keepalive(sections),
+            "subnet": str(interface_network(sections).network), "address": str(interface_network(sections)),
+            "max_peers": max_peers(interface_network(sections)),
+            "clamp": [MSS_RE.search(l).group(2) for l in clamp_lines(sections)],
+            "peer_count": n, "locked": n > 0 and not unlock_left(), "unlock_left": unlock_left() if n else 0, "unlock_seconds": UNLOCK_SECONDS}
+
+
+def check_endpoint_host(host):
+    if not isinstance(host, str) or has_hidden_chars(host) or not HOST_RE.fullmatch(host.strip()):
+        raise Fail("Endpoint non valido: indica un indirizzo IPv4 o un nome host, senza porta.")
+    host = host.strip()
+    if re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            raise Fail("Endpoint non valido: indirizzo IPv4 errato.")
+    return host
+
+
+def op_set_server(req):
+    mtu, ka, port = req.get("mtu"), req.get("keepalive"), req.get("listen_port")
+    host, pub_port = req.get("endpoint_host"), req.get("public_port")
+    if mtu is None and ka is None and port is None and host is None:
+        raise Fail("Niente da cambiare.")
+    if port is not None and (not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535):
+        raise Fail("Porta non valida: usa un valore tra 1024 e 65535.")
+    if mtu is not None and (not isinstance(mtu, int) or isinstance(mtu, bool) or not 1200 <= mtu <= 1500):
+        raise Fail("MTU non valido: usa un valore tra 1200 e 1500.")
+    if ka is not None and (not isinstance(ka, int) or isinstance(ka, bool) or not 0 <= ka <= 600):
+        raise Fail("Keepalive non valido: usa un valore tra 0 e 600 secondi (0 = spento).")
+    if host is not None:
+        host = check_endpoint_host(host)
+    if pub_port is not None and (not isinstance(pub_port, int) or isinstance(pub_port, bool) or not 1 <= pub_port <= 65535):
+        raise Fail("Porta pubblica non valida.")
+    if pub_port is not None and host is None:
+        raise Fail("La porta pubblica va indicata insieme all'endpoint.")
+    text, sections = load()
+    conf_change = mtu is not None or ka is not None or port is not None
+    n = peer_count(text, sections)
+    in_window = bool(n) and unlock_left() > 0
+    if n and not in_window:
+        # unica eccezione: l'endpoint ancora VUOTO si puo' impostare una volta (nessun dispositivo puo' averlo usato)
+        if conf_change or host is None or (settings_read().get("endpoint") or "").strip():
+            raise Fail(lock_message(n))
+    iface = interface_section(sections)
+    lines = list(iface["lines"])
+    old_clamp = clamp_lines(sections)
+    if mtu is not None:
+        set_kv(lines, "MTU", mtu)
+        lines = [MSS_RE.sub(r"\g<1>%d" % (mtu - 40), l) if ("TCPMSS" in l and not l.strip().startswith("#")) else l
+                 for l in lines]
+    if port is not None:
+        set_kv(lines, "ListenPort", port)
+    if ka is not None:
+        set_comment(lines, "wgdash_peer_keepalive", str(ka))
+        for s in all_peers(sections):
+            pl = plain_lines(s)
+            set_kv(pl, "PersistentKeepalive", str(ka) if ka else None)
+            store_lines(s, pl)
+    iface["lines"] = lines
+    new_text = join_sections(sections)
+    old_settings = settings_read()
+    new_ep = None
+    if host is not None:
+        final_port = pub_port if pub_port is not None else (port if port is not None else conf_listen_port(sections))
+        if not final_port:
+            raise Fail("Indica la porta: wg0.conf non ha ListenPort.")
+        new_ep = "%s:%d" % (host, final_port)
+        data = dict(old_settings)
+        data["endpoint"] = new_ep
+        write_settings(data)                    # prima il file di impostazioni (si puo' rimettere a posto), poi wg0.conf
+    try:
+        if conf_change:
+            apply_text(new_text)
+    except Exception:
+        if host is not None:
+            try:
+                write_settings(old_settings)
+            except OSError:
+                pass
+        raise
+    result = {"mtu": mtu, "keepalive": ka, "listen_port": port, "applied": iface_up(), "endpoint": new_ep}
+    if port is not None and host is None:
+        result["endpoint_updated"] = update_endpoint_port(port)
+    if mtu is not None and result["applied"]:
+        r = run([IP_BIN, "link", "set", "dev", IFACE, "mtu", str(mtu)])
+        if r.returncode != 0:
+            apply_text(text)
+            raise Fail("Impossibile cambiare l'MTU a caldo: " + (r.stderr.strip() or "errore sconosciuto"))
+        result["clamp_live"] = update_clamp_live(old_clamp, mtu - 40) if old_clamp else None
+    if mtu is not None:
+        result["clamp_mss"] = mtu - 40 if old_clamp else None
+    audit(req.get("actor", "?"), "set_server", "mtu=%s keepalive=%s port=%s endpoint=%s%s" % (mtu, ka, port, new_ep, " (con sblocco)" if in_window else ""))
+    if in_window:
+        relock(req.get("actor", "?"), "richiuso dopo la modifica")
+    return result
+
+
+def update_endpoint_port(port):
+    """Tiene allineata la porta dell'Endpoint proposto ai nuovi dispositivi."""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        ep = data.get("endpoint") or ""
+        if ":" not in ep:
+            return False
+        data["endpoint"] = "%s:%d" % (ep.rpartition(":")[0], port)
+        write_settings(data)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$")
+
+
+def sonda_url(value):
+    """9.1: indirizzo di sondanet per il collegamento dalla scheda di un dispositivo. Vuoto = nessun collegamento."""
+    if not isinstance(value, str) or len(value) > 300 or has_hidden_chars(value):
+        raise Fail("Indirizzo di sondanet non valido.")
+    value = value.strip()
+    if not value:
+        return ""
+    m = re.fullmatch(r"(https?)://([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:]{2,45}\])(?::([0-9]{1,5}))?/?", value, re.I)
+    if not m or (m.group(3) and not 1 <= int(m.group(3)) <= 65535):
+        raise Fail("Indirizzo di sondanet non valido: scrivi solo http(s)://indirizzo:porta, per esempio https://192.168.1.20:8443")
+    return m.group(1).lower() + "://" + m.group(2).lower() + (":" + str(int(m.group(3))) if m.group(3) else "")
+
+
+def op_set_settings(req):
+    """Valori predefiniti dei NUOVI dispositivi (DNS, AllowedIPs) e monitor di qualita'. Endpoint, MTU e keepalive
+    non si impostano qui: appartengono al server e seguono il suo vincolo (vedi op_set_server)."""
+    for k in ("endpoint", "mtu", "keepalive"):
+        if k in req:
+            raise Fail("Endpoint, MTU e keepalive si impostano nella scheda Server.")
+    cur = settings_read()
+    dns = req.get("dns", cur.get("dns", []))
+    if not isinstance(dns, list) or len(dns) > 4:
+        raise Fail("DNS non valido: al massimo 4 indirizzi.")
+    clean_dns = []
+    for d in dns:
+        try:
+            if not isinstance(d, str) or "%" in d:
+                raise ValueError("scope")
+            clean_dns.append(str(ipaddress.ip_address(d.strip())))
+        except ValueError:
+            raise Fail("Indirizzo DNS non valido: %s" % str(d)[:40])
+    allowed = req.get("allowed_ips", cur.get("allowed_ips", "0.0.0.0/0"))
+    if not isinstance(allowed, str):
+        raise Fail("AllowedIPs non valido.")
+    nets = []
+    for part in allowed.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(str(ipaddress.ip_network(part, strict=False)))
+        except ValueError:
+            raise Fail("Rete non valida in AllowedIPs: %s" % part[:40])
+    if not nets or len(nets) > 64:
+        raise Fail("AllowedIPs: indica almeno una rete (massimo 64).")
+    qp = req.get("quality_probe", cur.get("quality_probe", True))
+    qi = req.get("quality_interval", cur.get("quality_interval", 30))
+    if not isinstance(qp, bool) or qi not in (15, 30, 60, 120):
+        raise Fail("Impostazioni del monitor di qualità non valide.")
+    idle = req.get("idle_minutes", cur.get("idle_minutes", 60))
+    if type(idle) is not int or idle not in (5, 15, 30, 60, 120, 240, 480, 720):
+        raise Fail("Tempo di disconnessione automatica non valido: scegli un valore dell'elenco.")
+    new = dict(cur)
+    if "sondanet_url" in req:
+        new["sondanet_url"] = sonda_url(req["sondanet_url"])
+    new.update(dns=clean_dns, allowed_ips=", ".join(nets), quality_probe=qp, quality_interval=qi, idle_minutes=idle)
+    write_settings(new)
+    audit(req.get("actor", "?"), "set_settings", "dns=%s allowed=%s probe=%s inattivita=%dmin sondanet=%s" % (",".join(clean_dns), new["allowed_ips"], qp, idle, new.get("sondanet_url") or "-"))
+    return {"ok": True}
+
+
+def write_settings(data):
+    os.makedirs(os.path.dirname(SETTINGS_FILE), mode=0o755, exist_ok=True)
+    tmp = SETTINGS_FILE + ".tmp"
+    try:
+        os.unlink(tmp)                      # se qualcuno ha lasciato un collegamento simbolico, lo elimino senza seguirlo
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+        flush(f)
+    try:
+        os.chown(tmp, 0, grp.getgrnam(WEB_USER).gr_gid)
+    except (KeyError, PermissionError):
+        pass
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def op_rotate_server(req):
+    r = run([WG, "genkey"])
+    new_priv = r.stdout.strip()
+    if r.returncode != 0 or len(new_priv) != 44:
+        raise Fail("Impossibile generare la nuova chiave.")
+    pub = run([WG, "pubkey"], new_priv + "\n").stdout.strip()
+    if len(pub) != 44:
+        raise Fail("Impossibile calcolare la nuova chiave pubblica.")
+    text, sections = load()
+    require_unlocked(text, sections)
+    lines = list(interface_section(sections)["lines"])
+    set_kv(lines, "PrivateKey", new_priv)
+    interface_section(sections)["lines"] = lines
+    apply_text(join_sections(sections))
+    new_priv = None
+    try:
+        data = {}
+        try:
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            pass
+        data["server_key_rotated"] = int(time.time())
+        write_settings(data)
+    except OSError:
+        pass
+    audit(req.get("actor", "?"), "rotate_server", "nuova chiave pubblica %s..." % pub[:8])
+    relock(req.get("actor", "?"), "richiuso dopo la rotazione della chiave")
+    return {"public_key": pub, "rotated": int(time.time())}
+
+
+# ---------------------------- backup ----------------------------
+SECRET_RE = re.compile(r"^(\s*(?:#~\s*)?)(PrivateKey|PresharedKey)(\s*=\s*)(\S+)", re.M)
+
+
+def mask(text):
+    return SECRET_RE.sub(lambda m: "%s%s%s[nascosta %s]" % (m.group(1), m.group(2), m.group(3),
+                                                           hashlib.sha256(m.group(4).encode()).hexdigest()[:6]), text)
+
+
+def backup_path(name):
+    if not isinstance(name, str) or not BACKUP_RE.fullmatch(name):
+        raise Fail("Backup non valido.")
+    path = os.path.join(BACKUP_DIR, name)
+    if not os.path.isfile(path):
+        raise Fail("Backup non trovato.")
+    return path
+
+
+def summarize(text):
+    peers = [peer_info(s) for s in all_peers(split_sections(text))]
+    return {"peers": len(peers), "suspended": sum(1 for p in peers if p["suspended"]),
+            "names": sorted(p["name"] or (p["key"] or "?")[:8] for p in peers)}
+
+
+def op_backup_list(req):
+    out = []
+    if os.path.isdir(BACKUP_DIR):
+        for f in sorted((f for f in os.listdir(BACKUP_DIR) if BACKUP_RE.fullmatch(f)), reverse=True):
+            p = os.path.join(BACKUP_DIR, f)
+            try:
+                st = os.stat(p)
+                with open(p, encoding="utf-8") as fh:
+                    sm = summarize(fh.read())
+            except OSError:
+                continue
+            out.append({"name": f, "time": int(st.st_mtime), "size": st.st_size,
+                        "peers": sm["peers"], "suspended": sm["suspended"]})
+    return {"backups": out, "keep": KEEP_BACKUPS}
+
+
+def op_backup_diff(req):
+    path = backup_path(req.get("name"))
+    with open(path, encoding="utf-8") as f:
+        old = f.read()
+    cur, _ = load()
+    diff = list(difflib.unified_diff(mask(old).splitlines(), mask(cur).splitlines(),
+                                     "backup", "attuale", lineterm="", n=2))
+    so, sc = summarize(old), summarize(cur)
+    return {"diff": diff[:600], "truncated": len(diff) > 600, "identical": old == cur,
+            "restore_adds": [n for n in so["names"] if n not in sc["names"]],
+            "restore_removes": [n for n in sc["names"] if n not in so["names"]]}
+
+
+def server_params(sections):
+    """Le impostazioni del server contenute in un wg0.conf: rete, porta, MTU, chiave privata, keepalive scelto."""
+    iface = interface_section(sections)
+    p = {"address": [], "listen_port": None, "private_key": None, "mtu": None, "keepalive": None}
+    for raw in iface["lines"][1:]:
+        t = raw.strip()
+        if t.startswith("#"):
+            body = t.lstrip("#").strip()
+            if body.lower().startswith("wgdash_peer_keepalive") and "=" in body:
+                p["keepalive"] = body.split("=", 1)[1].strip()
+            continue
+        if "=" not in t:
+            continue
+        k, v = (x.strip() for x in t.split("=", 1))
+        kl = k.lower()
+        if kl == "address":
+            p["address"] += [x.strip() for x in v.split(",") if x.strip()]
+        elif kl == "listenport":
+            p["listen_port"] = v
+        elif kl == "privatekey":
+            p["private_key"] = v
+        elif kl == "mtu":
+            p["mtu"] = v
+    p["address"] = sorted(p["address"])
+    return p
+
+
+def op_backup_restore(req):
+    path = backup_path(req.get("name"))
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if "[Interface]" not in text:
+        raise Fail("Il backup non contiene una configurazione valida.")
+    cur_text, cur_sections = load()
+    n = peer_count(cur_text, cur_sections)
+    if n and not unlock_left():
+        # con dei dispositivi presenti il ripristino non puo' cambiare le impostazioni del server
+        if server_params(split_sections(text)) != server_params(cur_sections):
+            raise Fail("Questo backup cambierebbe le impostazioni del server (rete, porta, MTU, chiave o keepalive), "
+                       "bloccate finché esistono dispositivi. " + lock_message(n))
+    in_window = bool(n) and unlock_left() > 0
+    apply_text(text)
+    audit(req.get("actor", "?"), "restore_backup", os.path.basename(path) + (" (con sblocco)" if in_window else ""))
+    if in_window:
+        relock(req.get("actor", "?"), "richiuso dopo il ripristino")
+    return {"restored": os.path.basename(path)}
+
+
+def op_backup_delete(req):
+    path = backup_path(req.get("name"))
+    os.remove(path)
+    audit(req.get("actor", "?"), "delete_backup", os.path.basename(path))
+    return {"deleted": os.path.basename(path)}
+
+
+def op_backup_create(req):
+    dest = backup()
+    audit(req.get("actor", "?"), "backup_create", os.path.basename(dest))
+    return {"created": os.path.basename(dest)}
+
+
+# ---------------------------- accensione / spegnimento dell'interfaccia ----------------------------
+def vpn_load():
+    try:
+        with open(VPN_STATE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def vpn_save(data):
+    os.makedirs(os.path.dirname(VPN_STATE), mode=0o700, exist_ok=True)
+    tmp = VPN_STATE + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+        flush(f)
+    os.replace(tmp, VPN_STATE)
+
+
+def vpn_bring_up():
+    if iface_up():
+        return
+    r = run([WGQUICK, "up", IFACE])
+    if r.returncode != 0 and not iface_up():
+        raise Fail("Impossibile riattivare l'interfaccia: " + (r.stderr.strip().splitlines() or ["errore sconosciuto"])[-1])
+
+
+def op_vpn_status(req):
+    st = vpn_load()
+    return {"disabled": bool(st.get("disabled")), "until": st.get("until") or None,
+            "since": st.get("since") or None, "interface_up": iface_up()}
+
+
+def op_vpn_disable(req):
+    sec = req.get("seconds")
+    if not isinstance(sec, int) or isinstance(sec, bool) or sec not in VPN_DURATIONS:
+        raise Fail("Durata non valida.")
+    with LOCK:
+        if iface_up():
+            r = run([WGQUICK, "down", IFACE])
+            if r.returncode != 0 and iface_up():
+                raise Fail("Impossibile disattivare l'interfaccia: " + (r.stderr.strip().splitlines() or ["errore sconosciuto"])[-1])
+        now = int(time.time())
+        vpn_save({"disabled": True, "since": now, "until": (now + sec) if sec else None})
+    audit(req.get("actor", "?"), "vpn_disable", "fino a nuovo ordine" if not sec else "per %d s" % sec)
+    return op_vpn_status(req)
+
+
+def op_vpn_enable(req):
+    with LOCK:
+        vpn_bring_up()              # prima l'interfaccia, poi lo stato: se non riparte resta segnata come spenta
+        vpn_save({})
+    audit(req.get("actor", "?"), "vpn_enable", "riattivata a mano")
+    return op_vpn_status(req)
+
+
+vpn_retry = {"said": False}
+
+
+def vpn_enforce():
+    """All'avvio e ogni pochi secondi: rispetta lo stato richiesto (timer scaduto -> riaccende; spento -> resta spento)."""
+    with LOCK:
+        st = vpn_load()
+        if not st.get("disabled"):
+            return
+        until = st.get("until")
+        if until and time.time() >= until:
+            try:
+                vpn_bring_up()
+            except (Fail, OSError, subprocess.SubprocessError) as exc:      # si riprova al giro dopo, finche' non riparte
+                if not vpn_retry["said"]:
+                    vpn_retry["said"] = True
+                    audit("timer", "vpn_enable", "NON riuscita, riprovo ogni pochi secondi: %s" % exc)
+                raise
+            vpn_retry["said"] = False
+            vpn_save({})
+            audit("timer", "vpn_enable", "riattivata allo scadere del timer")
+        elif iface_up():
+            run([WGQUICK, "down", IFACE])
+
+
+def vpn_watcher():
+    while True:
+        time.sleep(5)
+        try:
+            vpn_enforce()
+        except Exception as exc:  # noqa: BLE001
+            print("watcher: %s" % exc, file=sys.stderr, flush=True)
+
+
+# ---------------------------- stato di WireGuard (sola lettura) ----------------------------
+# La dashboard NON ha il permesso CAP_NET_ADMIN: se qualcuno prendesse il controllo del processo web, con quel permesso
+# potrebbe leggere la chiave privata del server (wg showconf) o cambiare i peer. Lo stato lo legge quindi l'helper,
+# solo con sottocomandi che non stampano mai chiavi private o PSK.
+SHOW_SUBS = ("transfer", "latest-handshakes", "endpoints", "allowed-ips", "persistent-keepalive", "listen-port", "public-key")
+
+
+def wg_dump():
+    """Tutto lo stato con UN solo comando (`wg show dump`) invece di sette al secondo. Il dump contiene anche la chiave
+    privata e le PSK: qui si leggono le colonne una per una e quelle segrete non escono mai dall'helper."""
+    r = run([WG, "show", IFACE, "dump"])
+    rows = [ln.split("\t") for ln in r.stdout.splitlines()]
+    if r.returncode != 0 or not rows or len(rows[0]) != 4 or any(len(c) != 8 for c in rows[1:]):
+        return None
+    out = {"public-key": rows[0][1] + "\n", "listen-port": rows[0][2] + "\n"}
+    for sub, cols in (("transfer", (5, 6)), ("latest-handshakes", (4,)), ("endpoints", (2,)), ("allowed-ips", (3,)), ("persistent-keepalive", (7,))):
+        out[sub] = "".join("\t".join([c[0]] + [c[i] for i in cols]) + "\n" for c in rows[1:])
+    return out
+
+
+def op_wg_state(req):
+    out = wg_dump()
+    if out is not None:
+        return out
+    out = {}                    # versione di wg che risponde in modo diverso: si torna ai singoli comandi
+    for sub in SHOW_SUBS:
+        r = run([WG, "show", IFACE, sub])
+        if r.returncode != 0:
+            raise Fail("wg show %s non riuscito: %s" % (sub, (r.stderr.strip().splitlines() or ["interfaccia non disponibile"])[-1][:120]))
+        out[sub] = r.stdout
+    return out
+
+
+NOLOCK_OPS = {"wg_state", "audit_search", "audit_event", "vpn_status", "user_list", "subnet_plan", "ldap_login", "ldap_get", "ldap_test", "ldap_members", "offsite_get", "offsite_test", "offsite_copy_now", "readtoken_get",
+              "checkmk_state", "checkmk_get", "checkmk_set"}     # sola lettura: non aspettano le modifiche in corso
+
+
+# ---------------------------- registro delle modifiche ----------------------------
+AUDIT_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)  (\S+)\s+(\S+)\s+(.*)$")
+AUDIT_EVENTS = {"login_ok": "accesso", "login_fail": "accesso fallito", "logout": "uscita", "confirm_fail": "conferma fallita",
+                "idle_logout": "uscita per inattività", "readtoken_fail": "token di sola lettura rifiutato"}
+audit_rate = {"minute": 0, "n": 0}
+
+
+def op_audit_event(req):
+    """Eventi di accesso segnalati dalla dashboard (che non può scrivere nel registro). Limitati a 60 al minuto."""
+    ev = req.get("event")
+    if not isinstance(ev, str) or ev not in AUDIT_EVENTS:
+        raise Fail("Evento non valido.")
+    ip = req.get("ip")
+    try:
+        ip = str(ipaddress.ip_address(ip)) if isinstance(ip, str) and "%" not in ip else "?"
+    except ValueError:
+        ip = "?"
+    m = int(time.time() // 60)
+    if audit_rate["minute"] != m:
+        audit_rate.update(minute=m, n=0)
+    audit_rate["n"] += 1
+    if audit_rate["n"] > 60:
+        if audit_rate["n"] == 61:
+            audit("-", "limite", "troppi eventi di accesso in un minuto: i successivi non vengono registrati")
+        return {"logged": False}
+    who = req.get("user") if isinstance(req.get("user"), str) else ""
+    audit(who[:64] or "-", ev, "da %s" % ip)
+    return {"logged": True}
+
+
+AUDIT_MAX = 4 * 1024 * 1024         # quanto registro si legge, a partire dal piu' recente
+_audit_old = {"sig": None, "text": ""}
+
+
+def audit_text():
+    """Il registro in corso preceduto da quelli gia' messi da parte da logrotate (.1, .2.gz ...): altrimenti il primo di
+    ogni mese la pagina Registro si ritroverebbe vuota."""
+    def tail(path, room):
+        try:
+            if path.endswith(".gz"):
+                with gzip.open(path, "rb") as f:
+                    data = f.read(64 * 1024 * 1024)[-room:] if room > 0 else b""
+            else:
+                size = os.path.getsize(path)
+                with open(path, "rb") as f:
+                    if size > room:
+                        f.seek(size - room)
+                        f.readline()
+                    data = f.read()
+        except (OSError, EOFError, zlib.error):
+            return ""
+        return data.decode("utf-8", errors="replace")
+    cur = tail(AUDIT, AUDIT_MAX)
+    old, sig = [], []
+    for n in range(1, 13):
+        for path in ("%s.%d" % (AUDIT, n), "%s.%d.gz" % (AUDIT, n)):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            old.append(path)
+            sig.append((path, st.st_size, st.st_mtime_ns))
+            break
+    if sig != _audit_old["sig"]:            # i vecchi non cambiano: si rileggono solo dopo una rotazione
+        parts, room = [], AUDIT_MAX
+        for path in old:
+            text = tail(path, room)
+            parts.insert(0, text)
+            room -= len(text)
+            if room <= 0:
+                break
+        _audit_old.update(sig=sig, text="".join(p if p.endswith("\n") or not p else p + "\n" for p in parts))
+    return (_audit_old["text"] + cur)[-AUDIT_MAX:]
+
+
+def op_audit_search(req):
+    q = req.get("q") or ""
+    action = req.get("action") or ""
+    if not isinstance(q, str) or not isinstance(action, str) or len(q) > 100 or len(action) > 32:
+        raise Fail("Ricerca non valida.")
+    try:
+        limit = min(max(int(req.get("limit", 50)), 1), 2000)
+        offset = max(int(req.get("offset", 0)), 0)
+    except (TypeError, ValueError):
+        raise Fail("Paginazione non valida.")
+    rows, total_lines = [], 0
+    raw = audit_text()
+    ql = q.lower()
+    actions = set()
+    for line in reversed(raw.split("\n")):
+        m = AUDIT_LINE.match(line)
+        if not m:
+            continue
+        total_lines += 1
+        actions.add(m.group(3))
+        if action and m.group(3) != action:
+            continue
+        if ql and ql not in line.lower():
+            continue
+        rows.append({"time": m.group(1), "actor": m.group(2), "action": m.group(3), "detail": m.group(4)})
+    return {"rows": rows[offset:offset + limit], "matches": len(rows), "total": total_lines, "actions": sorted(actions)}
+
+
+# ---------------------------- IP, PSK e azioni multiple sui dispositivi ----------------------------
+def replace_allowed_v4(lines, new_ip):
+    """Nella riga AllowedIPs sostituisce il primo indirizzo IPv4 con new_ip/32 (gli altri valori restano)."""
+    for i, raw in enumerate(lines):
+        t = raw.strip()
+        if t.startswith("#") or "=" not in t or t.split("=", 1)[0].strip() != "AllowedIPs":
+            continue
+        parts = [p.strip() for p in t.split("=", 1)[1].split(",") if p.strip()]
+        for j, part in enumerate(parts):
+            try:
+                if ipaddress.ip_interface(part).version != 4:
+                    continue
+            except ValueError:
+                continue
+            parts[j] = "%s/32" % new_ip
+            lines[i] = "AllowedIPs = %s\n" % ", ".join(parts)
+            return True
+    return False
+
+
+def peer_v4(info):
+    for part in (info["allowed"] or "").split(","):
+        try:
+            i = ipaddress.ip_interface(part.strip())
+        except ValueError:
+            continue
+        if i.version == 4:
+            return i.ip
+    return None
+
+
+def op_set_peer_ip(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    ip = parse_ip4(req.get("ip"))
+    text, sections = load()
+    target = find_peer(sections, key)
+    net, used = ip_usage(sections)
+    if not is_host(net.network, ip):
+        raise Fail("L'indirizzo deve appartenere alla subnet %s (da %s a %s)." % (
+            net.network, net.network.network_address + 1, net.network.broadcast_address - 1))
+    info = peer_info(target)
+    old = peer_v4(info)
+    if old == ip:
+        raise Fail("Il dispositivo ha già questo indirizzo.")
+    if ip in used:
+        raise Fail("L'indirizzo %s è già in uso (%s)." % (ip, used[ip]))
+    lines = plain_lines(target)
+    if not replace_allowed_v4(lines, ip):
+        raise Fail("Il dispositivo non ha un indirizzo IPv4 in AllowedIPs.")
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "set_peer_ip", "%s %s -> %s" % (info["name"], old, ip))
+    return {"ip": str(ip), "old_ip": str(old) if old else None, "name": info["name"]}
+
+
+def op_rotate_psk(req):
+    key = check_key(req.get("public_key"), "Chiave pubblica")
+    psk = check_key(req.get("preshared_key"), "Nuova chiave condivisa (PSK)")
+    text, sections = load()
+    target = find_peer(sections, key)
+    lines = plain_lines(target)
+    set_kv(lines, "PresharedKey", psk)
+    store_lines(target, lines)
+    apply_text(join_sections(sections))
+    audit(req.get("actor", "?"), "rotate_psk", "%s key=%s..." % (peer_info(target)["name"], key[:8]))
+    return {"name": peer_info(target)["name"]}
+
+
+BULK_MAX = 200
+
+
+def op_bulk(req):
+    action = req.get("action")
+    if action not in ("suspend", "resume", "remove"):
+        raise Fail("Azione non valida.")
+    keys = req.get("keys")
+    if not isinstance(keys, list) or not keys or len(keys) > BULK_MAX:
+        raise Fail("Seleziona da 1 a %d dispositivi." % BULK_MAX)
+    seen, ordered = set(), []
+    for k in keys:
+        check_key(k, "Chiave pubblica")
+        if k not in seen:
+            seen.add(k)
+            ordered.append(k)
+    text, sections = load()
+    targets = [find_peer(sections, k) for k in ordered]        # un dispositivo sconosciuto annulla tutto
+    done, skipped, names = 0, 0, []
+    for t in targets:
+        info = peer_info(t)
+        if action == "suspend":
+            if t["kind"] == "susp":
+                skipped += 1
+                continue
+            end = last_content(t["lines"])
+            t["lines"] = [prefix(l) if i <= end else l for i, l in enumerate(t["lines"])]
+            t["kind"] = "susp"
+        elif action == "resume":
+            if t["kind"] != "susp":
+                skipped += 1
+                continue
+            t["lines"] = plain_lines(t)
+            t["kind"] = "peer"
+        else:
+            sections.remove(t)
+        done += 1
+        names.append(info["name"] or (info["key"] or "?")[:8])
+    if not done:
+        raise Fail("Nessun dispositivo da modificare: erano già nello stato richiesto.")
+    apply_text(join_sections(sections).rstrip("\n") + "\n" if action == "remove" else join_sections(sections))
+    label = {"suspend": "suspend_peer", "resume": "resume_peer", "remove": "remove_peer"}[action]
+    for n in names:
+        audit(req.get("actor", "?"), label, "%s (azione multipla)" % n)
+    return {"done": done, "skipped": skipped, "names": names[:20]}
+
+
+# ---------------------------- cambio della rete di wg0 ----------------------------
+CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def parse_server_addr(value):
+    """Accetta la rete della VPN con prefisso (es. 10.0.0.0/24): il server prende SEMPRE il primo indirizzo utile della rete
+    (10.0.0.1). Eventuali bit di host scritti dall'utente (10.0.0.5/24) sono ignorati: conta solo la rete."""
+    if (not isinstance(value, str) or has_hidden_chars(value)
+            or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}", value.strip())):
+        raise Fail("Rete non valida: usa il formato 10.0.0.0/24.")
+    try:
+        net = ipaddress.IPv4Interface(value.strip()).network
+    except ValueError:
+        raise Fail("Rete non valida: usa il formato 10.0.0.0/24.")
+    if not 16 <= net.prefixlen <= 30:
+        raise Fail("La rete deve avere un prefisso tra /16 e /30.")
+    base = net.network_address
+    if base.is_loopback or base.is_multicast or base.is_link_local or base.is_unspecified or base.is_reserved:
+        raise Fail("Rete non utilizzabile per la VPN.")
+    if not (base.is_private or base in CGNAT):
+        raise Fail("Usa una rete privata (10.x.x.x, 172.16-31.x.x, 192.168.x.x o 100.64.0.0/10).")
+    return ipaddress.IPv4Interface("%s/%d" % (base + 1, net.prefixlen))
+
+
+def max_peers(iface):
+    """Quanti dispositivi ci stanno nella rete: tutti gli indirizzi tranne rete, broadcast e server (/28 -> 13)."""
+    n = iface.network
+    cap = n.num_addresses - (2 if n.prefixlen < 31 else 0) - (1 if is_host(n, iface.ip) else 0)
+    return max(cap, 0)
+
+
+def routes_overlapping(net):
+    """Reti già instradate dal sistema (fuori da wg0) che si sovrappongono alla nuova rete."""
+    r = run([IP_BIN, "-4", "-o", "route", "show"])
+    out = []
+    if r.returncode != 0:
+        return out
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if not f or f[0] in ("default", "blackhole", "unreachable", "prohibit"):
+            continue
+        if "dev" in f and f[f.index("dev") + 1] == IFACE:
+            continue
+        try:
+            dst = ipaddress.ip_network(f[0], strict=False)
+        except ValueError:
+            continue
+        if dst.version == 4 and dst.overlaps(net) and dst.prefixlen > 0:
+            out.append(str(dst))
+    return sorted(set(out))
+
+
+def mentions(sections, old):
+    """Righe PostUp/PostDown/PreUp/PreDown che contengono la vecchia rete o il vecchio indirizzo del server."""
+    needles = (str(old.network), str(old.ip) + "/", " " + str(old.ip) + " ", "=" + str(old.ip))
+    out = []
+    for raw in interface_section(sections)["lines"]:
+        t = raw.strip()
+        if t.startswith("#") or "=" not in t:
+            continue
+        if t.split("=", 1)[0].strip() in ("PostUp", "PostDown", "PreUp", "PreDown") and any(n in t for n in needles):
+            out.append(t[:110])
+    return out
+
+
+def build_plan(sections, addr, bind_host=None):
+    new = parse_server_addr(addr)
+    old = interface_network(sections)
+    blockers, warnings = [], []
+    if new == old:
+        blockers.append("La rete è già quella attuale.")
+    peers = []
+    base_old, base_new = int(old.network.network_address), int(new.network.network_address)
+    top = int(new.network.broadcast_address)
+    for sec in all_peers(sections):
+        info = peer_info(sec)
+        oip = peer_v4(info)
+        prop = None
+        if oip is not None:
+            n = base_new + (int(oip) - base_old)
+            if int(oip) >= base_old and n <= top:
+                cand = ipaddress.IPv4Address(n)
+                if is_host(new.network, cand) and cand != new.ip:
+                    prop = cand
+        peers.append({"key": info["key"], "name": info["name"] or (info["key"] or "?")[:8], "suspended": info["suspended"],
+                      "old_ip": str(oip) if oip else None, "ip": str(prop) if prop else None})
+    capacity = max_peers(new)
+    if len(peers) > capacity:
+        blockers.append("La rete %s ha solo %d indirizzi liberi per %d dispositivi." % (new.network, capacity, len(peers)))
+    clash = routes_overlapping(new.network)
+    if clash:
+        blockers.append("La nuova rete si sovrappone a reti già presenti sul server: %s. Scegline un'altra." % ", ".join(clash[:4]))
+    if bind_host and bind_host == str(old.ip):
+        blockers.append("La dashboard ascolta proprio sull'indirizzo VPN attuale (%s): cambia prima WGDASH_HOST." % old.ip)
+    stale = mentions(sections, old)
+    if stale:
+        warnings.append("PostUp/PostDown di wg0.conf citano la vecchia rete: aggiornali a mano dopo il cambio (%d righe)." % len(stale))
+    return {"old": {"address": str(old), "network": str(old.network)}, "new": {"address": str(new), "network": str(new.network)},
+            "peers": peers, "capacity": capacity, "blockers": blockers, "warnings": warnings, "stale_lines": stale[:5],
+            "needs_manual": sum(1 for p in peers if not p["ip"])}
+
+
+def op_subnet_plan(req):
+    text, sections = load()
+    plan = build_plan(sections, req.get("address"), req.get("bind_host") if isinstance(req.get("bind_host"), str) else None)
+    n = peer_count(text, sections)
+    if n:
+        plan["blockers"].insert(0, lock_message(n))
+    return plan
+
+
+def set_interface_v4(lines, new_iface):
+    for i, raw in enumerate(lines):
+        t = raw.strip()
+        if t.startswith("#") or "=" not in t or t.split("=", 1)[0].strip().lower() != "address":
+            continue
+        parts = [p.strip() for p in t.split("=", 1)[1].split(",") if p.strip()]
+        for j, part in enumerate(parts):
+            try:
+                if ipaddress.ip_interface(part).version != 4:
+                    continue
+            except ValueError:
+                continue
+            parts[j] = str(new_iface)
+            lines[i] = "Address = %s\n" % ", ".join(parts)
+            return True
+    return False
+
+
+def swap_net(value, old_net, new_net):
+    """Sostituisce, in un elenco di reti separate da virgola, la vecchia rete della VPN con la nuova. (nuovo testo, n)"""
+    parts, n = [], 0
+    for part in (p.strip() for p in (value or "").split(",") if p.strip()):
+        try:
+            if str(ipaddress.ip_network(part, strict=False)) == str(old_net):
+                part, n = str(new_net), n + 1
+        except ValueError:
+            pass
+        parts.append(part)
+    return ", ".join(parts), n
+
+
+def update_settings_for_subnet(old, new):
+    """Nei valori predefiniti dei nuovi dispositivi aggiorna AllowedIPs (se citano la vecchia rete) e DNS (se è il server)."""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"allowed_ips": 0, "dns": 0}
+    if not isinstance(data, dict):
+        return {"allowed_ips": 0, "dns": 0}
+    allowed, n_allowed = swap_net(data.get("allowed_ips"), old.network, new.network)
+    dns, n_dns = [], 0
+    for d in data.get("dns") or []:
+        if d == str(old.ip):
+            d, n_dns = str(new.ip), n_dns + 1
+        dns.append(d)
+    if n_allowed or n_dns:
+        data["allowed_ips"], data["dns"] = allowed, dns
+        write_settings(data)
+    return {"allowed_ips": n_allowed, "dns": n_dns}
+
+
+def restart_interface(bkp, live):
+    """Riavvia wg0 con la nuova configurazione; se non riparte rimette quella vecchia."""
+    if not live:
+        return
+    run([WGQUICK, "down", IFACE])
+    r = run([WGQUICK, "up", IFACE])
+    if r.returncode == 0 and iface_up():
+        return
+    err = (r.stderr.strip().splitlines() or ["errore sconosciuto"])[-1]
+    try:
+        shutil.copy2(bkp, CONF)
+        os.chmod(CONF, 0o600)
+        run([WGQUICK, "down", IFACE])
+        run([WGQUICK, "up", IFACE])
+        back = iface_up()
+    except Exception:  # noqa: BLE001
+        back = False
+    if not back:
+        audit("-", "RIPRISTINO FALLITO", "wg0 non riparte: controlla %s e %s" % (CONF, bkp))
+    raise Fail("L'interfaccia non è ripartita con la nuova rete (%s). %s" % (
+        err[:120], "Configurazione precedente ripristinata." if back else "ATTENZIONE: controlla il server."))
+
+
+def op_set_subnet(req):
+    text, sections = load()
+    require_no_peers(text, sections)
+    plan = build_plan(sections, req.get("address"), req.get("bind_host") if isinstance(req.get("bind_host"), str) else None)
+    if plan["blockers"]:
+        raise Fail(plan["blockers"][0])
+    new = parse_server_addr(req.get("address"))
+    old = interface_network(sections)
+    given = req.get("peers")
+    if not isinstance(given, list) or len(given) > 4096:
+        raise Fail("Elenco dispositivi non valido.")
+    chosen = {}
+    for item in given:
+        if not isinstance(item, dict):
+            raise Fail("Elenco dispositivi non valido.")
+        k = check_key(item.get("public_key"), "Chiave pubblica")
+        if k in chosen:
+            raise Fail("Dispositivo ripetuto nell'elenco.")
+        chosen[k] = parse_ip4(item.get("ip"), "Indirizzo di un dispositivo")
+    all_keys = [peer_info(s)["key"] for s in all_peers(sections)]
+    if set(chosen) != set(all_keys):
+        raise Fail("L'elenco non corrisponde ai dispositivi attuali: ricarica la pagina e rifai l'anteprima.")
+    seen = {}
+    for k, ip in chosen.items():
+        if not is_host(new.network, ip) or ip == new.ip:
+            raise Fail("%s non è un indirizzo valido nella rete %s." % (ip, new.network))
+        if ip in seen:
+            raise Fail("L'indirizzo %s è assegnato a due dispositivi." % ip)
+        seen[ip] = k
+    iface = interface_section(sections)
+    lines = list(iface["lines"])
+    if not set_interface_v4(lines, new):
+        raise Fail("Indirizzo dell'interfaccia non trovato in wg0.conf.")
+    iface["lines"] = lines
+    routes_changed = 0
+    for sec in all_peers(sections):
+        info = peer_info(sec)
+        pl = plain_lines(sec)
+        if not replace_allowed_v4(pl, chosen[info["key"]]):
+            raise Fail("Il dispositivo %s non ha un indirizzo IPv4 in AllowedIPs." % (info["name"] or "?"))
+        if info["routes"]:
+            swapped, n = swap_net(info["routes"], old.network, new.network)
+            if n:
+                set_comment(pl, "client_allowed_ips", swapped)
+                routes_changed += 1
+        store_lines(sec, pl)
+    new_text = join_sections(sections)
+    bkp = backup()
+    tmp = write_conf(new_text)
+    live = iface_up()
+    try:
+        strip_conf(tmp)
+        os.replace(tmp, CONF)
+        os.chmod(CONF, 0o600)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    restart_interface(bkp, live)
+    try:
+        run([NAMES_CMD])
+    except Exception:  # noqa: BLE001
+        pass
+    st = update_settings_for_subnet(old, new)
+    audit(req.get("actor", "?"), "set_subnet", "%s -> %s (%d dispositivi rinumerati)" % (old, new, len(chosen)))
+    return {"address": str(new), "network": str(new.network), "renumbered": len(chosen), "restarted": live,
+            "routes_updated": routes_changed, "settings_updated": st, "stale_lines": plan["stale_lines"]}
+
+
+# ---------------------------- utenti della dashboard ----------------------------
+USERS_FILE = os.environ.get("WGDASH_USERS", "/etc/wgdash/users.json")
+USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+MIN_PW, MAX_PW, MAX_USERS = 12, 256, 50
+scrypt_gate = threading.BoundedSemaphore(2)
+
+
+def users_load():
+    """Utenti come {nome: hash}. File assente = nessun utente; file illeggibile = errore (mai sovrascriverlo alla cieca)."""
+    try:
+        with open(USERS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        raise Fail("Il file degli utenti non è leggibile: controlla %s." % USERS_FILE)
+    if not isinstance(data, dict):
+        raise Fail("Il file degli utenti non è valido: controlla %s." % USERS_FILE)
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def users_save(users):
+    os.makedirs(os.path.dirname(USERS_FILE), mode=0o755, exist_ok=True)
+    tmp = USERS_FILE + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(users, f, indent=2)
+        f.write("\n")
+        flush(f)
+    try:
+        os.chown(tmp, 0, grp.getgrnam(WEB_USER).gr_gid)
+    except (KeyError, PermissionError):
+        pass
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, USERS_FILE)
+
+
+def make_hash(password):
+    salt = os.urandom(16)
+    with scrypt_gate:
+        dk = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32, maxmem=128 * 1024 * 1024)
+    return "scrypt$%d$%d$%d$%s$%s" % (2 ** 14, 8, 1, base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+
+
+def check_username(value):
+    if not isinstance(value, str) or not USER_RE.fullmatch(value):
+        raise Fail("Nome utente non valido: da 1 a 64 caratteri tra lettere, numeri, punto, trattino e underscore.")
+    return value
+
+
+def check_new_password(value, username):
+    if not isinstance(value, str) or has_hidden_chars(value):
+        raise Fail("Password non valida.")
+    if len(value) < MIN_PW:
+        raise Fail("La password deve avere almeno %d caratteri." % MIN_PW)
+    if len(value) > MAX_PW:
+        raise Fail("La password può avere al massimo %d caratteri." % MAX_PW)
+    if value.lower() == username.lower():
+        raise Fail("La password non può essere uguale al nome utente.")
+    return value
+
+
+def op_user_list(req):
+    users = users_load()
+    ld = ldap_enabled()
+    emerg = str(ldap_load().get("emergency_user", "")) if ld else ""
+    return {"users": sorted(users, key=str.lower), "me": req.get("actor"), "ldap": ld, "emergency_user": emerg}
+
+
+def ldap_guard(name=None, allow_emergency=False):
+    """Con LDAP attivo gli utenti locali sono aboliti: resta solo quello di emergenza (e solo per cambiargli la password)."""
+    if not ldap_enabled():
+        return
+    emerg = str(ldap_load().get("emergency_user", "")) if os.path.exists(LDAP_FILE) else ""
+    if allow_emergency and name is not None and name == emerg:
+        return
+    raise Fail("L'accesso LDAP è attivo: gli utenti si gestiscono nella directory LDAP. Qui resta solo l'utente di emergenza (cambio password).")
+
+
+def op_user_create(req):
+    ldap_guard()
+    name = check_username(req.get("name"))
+    pw = check_new_password(req.get("new_password"), name)
+    users = users_load()
+    if any(u.lower() == name.lower() for u in users):
+        raise Fail("Esiste già un utente con questo nome.")
+    if len(users) >= MAX_USERS:
+        raise Fail("Numero massimo di utenti raggiunto (%d)." % MAX_USERS)
+    users[name] = make_hash(pw)
+    users_save(users)
+    audit(req.get("actor", "?"), "user_create", "utente %s" % name)
+    return {"name": name}
+
+
+def op_user_password(req):
+    name = check_username(req.get("name"))
+    ldap_guard(name, True)
+    pw = check_new_password(req.get("new_password"), name)
+    users = users_load()
+    if name not in users:
+        raise Fail("Utente non trovato.")
+    users[name] = make_hash(pw)
+    users_save(users)
+    audit(req.get("actor", "?"), "password_change" if name == req.get("actor") else "password_reset", "utente %s" % name)
+    return {"name": name}
+
+
+def op_user_delete(req):
+    name = check_username(req.get("name"))
+    ldap_guard()
+    users = users_load()
+    if name not in users:
+        raise Fail("Utente non trovato.")
+    if name == req.get("actor"):
+        raise Fail("Non puoi eliminare l'utente con cui hai fatto l'accesso.")
+    if len(users) <= 1:
+        raise Fail("Deve restare almeno un utente.")
+    del users[name]
+    users_save(users)
+    audit(req.get("actor", "?"), "user_delete", "utente %s" % name)
+    return {"name": name}
+
+
+# ---------------------------- accesso LDAP / FreeIPA ----------------------------
+# Client LDAP minimale (solo standard library): bind semplice, ricerca, StartTLS. Le ricerche sono costruite come
+# strutture BER (mai come stringhe di filtro), quindi un nome utente non può alterare il filtro. TLS è obbligatorio
+# (ldaps:// oppure ldap:// con StartTLS), il certificato del server e il nome host sono sempre verificati.
+import ssl
+
+LDAP_FILE = os.environ.get("WGDASH_LDAP", "/etc/wgdash/ldap.json")
+LDAP_SECRET = os.environ.get("WGDASH_LDAP_SECRET", "/etc/wgdash/ldap.secret")    # password dell'account di ricerca (solo root, 0600)
+LDAP_CA = os.environ.get("WGDASH_LDAP_CA", "/etc/wgdash/ldap-ca.pem")
+LDAP_SEEN = os.environ.get("WGDASH_LDAP_SEEN", "/etc/wgdash/ldap_seen.json")
+LDAP_TIMEOUT = 8                    # secondi, per ogni operazione LDAP completa (connessione + TLS + bind + ricerche)
+LDAP_MAX_MSG = 1 << 20              # risposta LDAP massima accettata: 1 MiB
+LDAP_URI_RE = re.compile(r"^(ldaps|ldap)://(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([0-9]{1,5}))?$")
+LDAP_ATTR_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,31}$")
+LDAP_GATE = threading.BoundedSemaphore(4)       # al massimo 4 operazioni LDAP insieme: il resto dell'helper resta libero
+ldap_fail = {}                                  # nome (minuscolo) -> [errori, inizio finestra, bloccato fino a]
+ldap_fail_lock = threading.Lock()
+LDAP_MAX_FAILS, LDAP_FAIL_WINDOW, LDAP_LOCK = 10, 300, 300
+ldap_audit_rate = {"minute": 0, "n": 0}
+ldap_members_cache = {"t": 0, "data": None, "key": None}
+
+
+class LdapError(Exception):
+    """Errore del client LDAP; il testo è sempre uno dei messaggi fissi qui sotto (mai testo preso dal server)."""
+
+
+def _blen(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def _tlv(tag, content):
+    return bytes([tag]) + _blen(len(content)) + content
+
+
+def _bint(n, tag=0x02):
+    return _tlv(tag, n.to_bytes((n.bit_length() + 8) // 8, "big", signed=True))
+
+
+def _bstr(value, tag=0x04):
+    return _tlv(tag, value if isinstance(value, bytes) else value.encode("utf-8"))
+
+
+def _read_tlv(buf, pos):
+    if pos + 2 > len(buf):
+        raise LdapError("Risposta LDAP non valida.")
+    tag, length = buf[pos], buf[pos + 1]
+    pos += 2
+    if tag & 0x1f == 0x1f:
+        raise LdapError("Risposta LDAP non valida.")
+    if length & 0x80:
+        k = length & 0x7f
+        if k == 0 or k > 4 or pos + k > len(buf):
+            raise LdapError("Risposta LDAP non valida.")
+        length = int.from_bytes(buf[pos:pos + k], "big")
+        pos += k
+    if pos + length > len(buf):
+        raise LdapError("Risposta LDAP non valida.")
+    return tag, buf[pos:pos + length], pos + length
+
+
+def _children(content):
+    out, pos = [], 0
+    while pos < len(content):
+        tag, val, pos = _read_tlv(content, pos)
+        out.append((tag, val))
+        if len(out) > 4096:
+            raise LdapError("Risposta LDAP non valida.")
+    return out
+
+
+def _to_int(val):
+    if not val or len(val) > 4:
+        raise LdapError("Risposta LDAP non valida.")
+    return int.from_bytes(val, "big", signed=True)
+
+
+def _text(val):
+    return val.decode("utf-8", "replace")
+
+
+def _dn_norm(dn):
+    return re.sub(r"\s*([,+=])\s*", r"\1", dn.strip()).lower()
+
+
+class LdapConn:
+    def __init__(self, uri, ca_pem=None):
+        m = LDAP_URI_RE.match(uri or "")
+        if not m:
+            raise LdapError("Indirizzo LDAP non valido.")
+        scheme, host, port = m.group(1), m.group(2), m.group(3)
+        port = int(port) if port else (636 if scheme == "ldaps" else 389)
+        if not 1 <= port <= 65535:
+            raise LdapError("Porta LDAP non valida.")
+        self.mid = 0
+        self.deadline = time.time() + LDAP_TIMEOUT
+        host = host.strip("[]")
+        try:
+            ctx = ssl.create_default_context(cadata=ca_pem) if ca_pem else ssl.create_default_context()
+        except (ssl.SSLError, ValueError):
+            raise LdapError("Il certificato della CA non è valido.")
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT      # molte CA private non hanno tutte le estensioni richieste dal controllo "strict" di Python 3.13; catena e nome host restano verificati
+        try:
+            raw = socket.create_connection((host, port), timeout=min(5, LDAP_TIMEOUT))
+        except socket.timeout:
+            raise LdapError("Il server LDAP non risponde (timeout).")
+        except (OSError, UnicodeError):
+            raise LdapError("Impossibile collegarsi al server LDAP (indirizzo, porta o firewall).")
+        try:
+            if scheme == "ldaps":
+                self.sock = self._wrap(ctx, raw, host)
+            else:
+                self.sock = raw
+                self._starttls()
+                self.sock = self._wrap(ctx, raw, host)
+        except BaseException:
+            try:
+                raw.close()
+            except OSError:
+                pass
+            raise
+
+    def _wrap(self, ctx, raw, host):
+        try:
+            raw.settimeout(max(0.5, self.deadline - time.time()))
+            return ctx.wrap_socket(raw, server_hostname=host)
+        except ssl.SSLCertVerificationError as exc:
+            raise LdapError("Certificato del server non valido: %s." % clean_line(getattr(exc, "verify_message", "") or "verifica fallita")[:90])
+        except (ssl.SSLError, OSError):
+            raise LdapError("Handshake TLS fallito: il server non offre TLS 1.2 o superiore su questa porta.")
+
+    def close(self):
+        try:
+            self.sock.sendall(_tlv(0x30, _bint(self._next()) + _tlv(0x42, b"")))
+        except (OSError, ValueError):
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _next(self):
+        self.mid += 1
+        return self.mid
+
+    def _recv_n(self, n):
+        out = b""
+        while len(out) < n:
+            left = self.deadline - time.time()
+            if left <= 0:
+                raise LdapError("Il server LDAP non risponde (timeout).")
+            self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(min(65536, n - len(out)))
+            except socket.timeout:
+                raise LdapError("Il server LDAP non risponde (timeout).")
+            except (OSError, ssl.SSLError):
+                raise LdapError("Connessione LDAP interrotta.")
+            if not chunk:
+                raise LdapError("Connessione LDAP interrotta.")
+            out += chunk
+        return out
+
+    def _recv_msg(self):
+        hdr = self._recv_n(2)
+        if hdr[0] != 0x30:
+            raise LdapError("Risposta LDAP non valida.")
+        length = hdr[1]
+        if length & 0x80:
+            k = length & 0x7f
+            if k == 0 or k > 4:
+                raise LdapError("Risposta LDAP non valida.")
+            length = int.from_bytes(self._recv_n(k), "big")
+        if length > LDAP_MAX_MSG:
+            raise LdapError("Risposta LDAP troppo grande.")
+        kids = _children(self._recv_n(length))
+        if len(kids) < 2 or kids[0][0] != 0x02:
+            raise LdapError("Risposta LDAP non valida.")
+        return _to_int(kids[0][1]), kids[1][0], kids[1][1]
+
+    def _send(self, op_tlv):
+        mid = self._next()
+        try:
+            self.sock.settimeout(max(0.5, self.deadline - time.time()))
+            self.sock.sendall(_tlv(0x30, _bint(mid) + op_tlv))
+        except (OSError, ssl.SSLError):
+            raise LdapError("Connessione LDAP interrotta.")
+        return mid
+
+    @staticmethod
+    def _result(val):
+        kids = _children(val)
+        if not kids or kids[0][0] != 0x0a:
+            raise LdapError("Risposta LDAP non valida.")
+        return _to_int(kids[0][1])
+
+    def _starttls(self):
+        mid = self._send(_tlv(0x77, _bstr("1.3.6.1.4.1.1466.20037", 0x80)))
+        got, tag, val = self._recv_msg()
+        if got != mid or tag != 0x78 or self._result(val) != 0:
+            raise LdapError("Il server non accetta StartTLS: usa ldaps:// oppure abilita StartTLS.")
+
+    def bind(self, dn, password):
+        """True = credenziali valide, False = rifiutate. Password o DN vuoti sono rifiutati prima (niente bind anonimo)."""
+        if not dn or not password or "\x00" in dn or "\x00" in password:
+            return False
+        mid = self._send(_tlv(0x60, _bint(3) + _bstr(dn) + _bstr(password, 0x80)))
+        while True:
+            got, tag, val = self._recv_msg()
+            if got != mid:
+                continue
+            if tag != 0x61:
+                raise LdapError("Risposta LDAP non valida.")
+            code = self._result(val)
+            if code == 0:
+                return True
+            if code in (49, 50, 19, 53, 32, 34):        # credenziali errate, non autorizzato, account bloccato, ...
+                return False
+            raise LdapError("Il server LDAP ha rifiutato l'operazione (codice %d)." % code)
+
+    def search(self, base, scope, flt, attrs, size=3):
+        """flt è già un filtro BER. Restituisce [(dn, {attributo_minuscolo: [valori]})]."""
+        body = (_bstr(base) + _tlv(0x0a, bytes([scope])) + _tlv(0x0a, b"\x00") + _bint(size) + _bint(LDAP_TIMEOUT)
+                + _tlv(0x01, b"\x00") + flt + _tlv(0x30, b"".join(_bstr(a) for a in attrs)))
+        mid = self._send(_tlv(0x63, body))
+        entries = []
+        while True:
+            got, tag, val = self._recv_msg()
+            if got != mid:
+                continue
+            if tag == 0x64:
+                kids = _children(val)
+                if len(kids) < 2:
+                    raise LdapError("Risposta LDAP non valida.")
+                attrs_d = {}
+                for _t, pa in _children(kids[1][1]):
+                    pk = _children(pa)
+                    if len(pk) == 2:
+                        attrs_d[_text(pk[0][1]).lower()] = [_text(v) for _t2, v in _children(pk[1][1])][:2000]
+                entries.append((_text(kids[0][1]), attrs_d))
+                if len(entries) > 50:
+                    raise LdapError("Troppi risultati dalla ricerca LDAP.")
+            elif tag == 0x65:
+                code = self._result(val)
+                if code in (0, 4):
+                    return entries
+                if code == 32:
+                    return []
+                if code in (50, 49, 48):
+                    raise LdapError("L'account di ricerca non ha i permessi per questa ricerca.")
+                raise LdapError("Il server LDAP ha rifiutato la ricerca (codice %d)." % code)
+            elif tag == 0x73:
+                continue
+            else:
+                raise LdapError("Risposta LDAP non valida.")
+
+
+def _f_eq(attr, value):
+    return _tlv(0xa3, _bstr(attr) + _bstr(value))
+
+
+def _f_or(*parts):
+    return _tlv(0xa1, b"".join(parts))
+
+
+def _f_present(attr):
+    return _tlv(0x87, attr.encode())
+
+
+def ldap_load():
+    """Configurazione LDAP (senza segreti). File assente = LDAP spento."""
+    try:
+        with open(LDAP_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {"enabled": False}
+    except (OSError, ValueError, RecursionError):
+        raise Fail("Il file LDAP non è leggibile: controlla %s." % LDAP_FILE)
+    if not isinstance(data, dict):
+        raise Fail("Il file LDAP non è valido: controlla %s." % LDAP_FILE)
+    return data
+
+
+def ldap_enabled():
+    try:
+        return ldap_load().get("enabled") is True
+    except Fail:
+        return True        # nel dubbio resta attiva la modalità più restrittiva (niente utenti locali tranne l'emergenza)
+
+
+def _read_small(path, limit=65536):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def ldap_secret():
+    v = _read_small(LDAP_SECRET, 1024)
+    return v.rstrip("\r\n") if v else None
+
+
+def ldap_ca():
+    v = _read_small(LDAP_CA)
+    return v if v and "BEGIN CERTIFICATE" in v else None
+
+
+def ldap_name_ok(name):
+    return isinstance(name, str) and bool(USER_RE.fullmatch(name))
+
+
+def _ldap_audit(actor, action, detail):
+    m = int(time.time() // 60)
+    if ldap_audit_rate["minute"] != m:
+        ldap_audit_rate.update(minute=m, n=0)
+    ldap_audit_rate["n"] += 1
+    if ldap_audit_rate["n"] <= 60:
+        audit(actor, action, detail)
+
+
+def _ldap_locked(key):
+    with ldap_fail_lock:
+        rec = ldap_fail.get(key)
+        return bool(rec and rec[2] > time.time())
+
+
+def _ldap_register_fail(key):
+    now = time.time()
+    with ldap_fail_lock:
+        if len(ldap_fail) > 1000:
+            for k in sorted(ldap_fail, key=lambda k: ldap_fail[k][1])[:500]:
+                ldap_fail.pop(k, None)
+        rec = ldap_fail.get(key)
+        if not rec or now - rec[1] > LDAP_FAIL_WINDOW:
+            rec = ldap_fail[key] = [0, now, 0]
+        rec[0] += 1
+        if rec[0] >= LDAP_MAX_FAILS:
+            rec[2] = now + LDAP_LOCK
+            rec[0], rec[1] = 0, now
+
+
+def _ldap_clear_fail(key):
+    with ldap_fail_lock:
+        ldap_fail.pop(key, None)
+
+
+def ldap_authenticate(cfg, svc_pw, ca_pem, name, password, steps=None):
+    """Controlla: utente esistente nella directory + membro del gruppo + password corretta.
+    Restituisce (True, nome_canonico, "") oppure (False, "", motivo) con motivo in invalid | not_member | unreachable | config.
+    `steps`, se passato, raccoglie l'esito di ogni passo (per il pulsante "Prova")."""
+    def step(label, ok, detail=""):
+        if steps is not None:
+            steps.append({"step": label, "ok": ok, "detail": detail})
+
+    conn = None
+    try:
+        try:
+            conn = LdapConn(cfg["uri"], ca_pem)
+            step("Connessione e TLS", True, "certificato del server verificato")
+        except LdapError as exc:
+            step("Connessione e TLS", False, str(exc))
+            return False, "", "unreachable"
+        try:
+            if not svc_pw or not conn.bind(cfg["bind_dn"], svc_pw):
+                step("Accesso con l'account di ricerca", False, "DN o password dell'account di ricerca rifiutati dal server")
+                return False, "", "config"
+            step("Accesso con l'account di ricerca", True)
+            attr = cfg.get("user_attr") or "uid"
+            ents = conn.search(cfg["base_dn"], 2, _f_eq(attr, name), [attr, "memberOf"], size=3)
+            if len(ents) != 1:
+                step("Ricerca dell'utente", False, "utente non trovato" if not ents else "più utenti con lo stesso nome")
+                return False, "", "invalid"
+            dn, at = ents[0]
+            step("Ricerca dell'utente", True)
+            gdn = _dn_norm(cfg["group_dn"])
+            member = any(_dn_norm(v) == gdn for v in at.get("memberof", []))
+            if not member:
+                ge = conn.search(cfg["group_dn"], 0, _f_or(_f_eq("member", dn), _f_eq("uniqueMember", dn)), ["cn"], size=1)
+                member = bool(ge)
+            if not member:
+                step("Appartenenza al gruppo", False, "l'utente non fa parte del gruppo autorizzato")
+                return False, "", "not_member"
+            step("Appartenenza al gruppo", True)
+            canon = at.get(attr.lower(), [name])[0] if at.get(attr.lower()) else name
+            if not ldap_name_ok(canon):
+                canon = name
+        except LdapError as exc:
+            step("Ricerca nella directory", False, str(exc))
+            return False, "", "config"
+        # la password dell'utente si verifica con una connessione NUOVA: nessuna ambiguità sull'identità collegata
+        conn2 = None
+        try:
+            conn2 = LdapConn(cfg["uri"], ca_pem)
+            ok = conn2.bind(dn, password)
+        except LdapError as exc:
+            step("Verifica della password", False, str(exc))
+            return False, "", "unreachable"
+        finally:
+            if conn2:
+                conn2.close()
+        step("Verifica della password", ok, "" if ok else "password errata")
+        return (True, canon, "") if ok else (False, "", "invalid")
+    finally:
+        if conn:
+            conn.close()
+
+
+def _ldap_cfg_ready(cfg):
+    return all(isinstance(cfg.get(k), str) and cfg.get(k) for k in ("uri", "base_dn", "bind_dn", "group_dn"))
+
+
+def op_ldap_login(req):
+    """Usato dalla dashboard per il login e per la password di conferma degli utenti LDAP."""
+    name, pw = req.get("name"), req.get("password")
+    if not ldap_name_ok(name) or not isinstance(pw, str) or not pw or len(pw) > MAX_PW or has_hidden_chars(pw):
+        return {"valid": False, "reason": "invalid"}
+    cfg = ldap_load()
+    if cfg.get("enabled") is not True or not _ldap_cfg_ready(cfg):
+        return {"valid": False, "reason": "disabled"}
+    key = name.lower()
+    if key == str(cfg.get("emergency_user", "")).lower():
+        return {"valid": False, "reason": "invalid"}                # l'utente di emergenza è solo locale
+    if _ldap_locked(key):
+        return {"valid": False, "reason": "locked"}
+    if not LDAP_GATE.acquire(timeout=3):
+        return {"valid": False, "reason": "busy"}
+    try:
+        ok, canon, why = ldap_authenticate(cfg, ldap_secret(), ldap_ca(), name, pw)
+    finally:
+        LDAP_GATE.release()
+    if ok:
+        _ldap_clear_fail(key)
+        _ldap_seen_touch(canon)
+        return {"valid": True, "user": canon}
+    if why in ("invalid", "not_member"):
+        _ldap_register_fail(key)
+    _ldap_audit(name, "ldap_fail", {"invalid": "credenziali non valide", "not_member": "utente non nel gruppo autorizzato",
+                                    "unreachable": "directory non raggiungibile", "config": "errore di configurazione LDAP"}.get(why, why))
+    return {"valid": False, "reason": why}
+
+
+def _ldap_seen_touch(name):
+    try:
+        try:
+            with open(LDAP_SEEN, encoding="utf-8") as f:
+                seen = json.load(f)
+            if not isinstance(seen, dict):
+                seen = {}
+        except (OSError, ValueError):
+            seen = {}
+        seen[name] = int(time.time())
+        if len(seen) > 200:
+            for k in sorted(seen, key=seen.get)[:len(seen) - 200]:
+                seen.pop(k, None)
+        tmp = LDAP_SEEN + ".tmp"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(seen, f)
+        try:
+            os.chown(tmp, 0, grp.getgrnam(WEB_USER).gr_gid)
+        except (KeyError, PermissionError):
+            pass
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, LDAP_SEEN)
+    except OSError:
+        pass
+
+
+def _ldap_public(cfg):
+    ca = ldap_ca()
+    fp = ""
+    if ca:
+        try:
+            m = re.search(r"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", ca, re.S)
+            fp = hashlib.sha256(base64.b64decode("".join(m.group(1).split()))).hexdigest()
+        except (ValueError, binascii.Error, AttributeError):
+            fp = ""
+    return {"enabled": cfg.get("enabled") is True, "uri": cfg.get("uri", ""), "base_dn": cfg.get("base_dn", ""),
+            "user_attr": cfg.get("user_attr", "uid"), "bind_dn": cfg.get("bind_dn", ""), "group_dn": cfg.get("group_dn", ""),
+            "emergency_user": cfg.get("emergency_user", ""), "has_secret": bool(ldap_secret()), "has_ca": bool(ca),
+            "ca_fingerprint": fp}
+
+
+def op_ldap_get(req):
+    return _ldap_public(ldap_load())
+
+
+def _clean_dn(value, what):
+    if not isinstance(value, str) or not value.strip() or len(value) > 512 or has_hidden_chars(value):
+        raise Fail("%s non valido." % what)
+    return value.strip()
+
+
+def _clean_ca(pem):
+    if not isinstance(pem, str) or len(pem) > 65536:
+        raise Fail("Certificato CA non valido (troppo grande).")
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----", pem)
+    if not blocks or len(blocks) > 8:
+        raise Fail("Certificato CA non valido: incolla uno o più certificati in formato PEM.")
+    out = []
+    for b in blocks:
+        try:
+            der = base64.b64decode("".join(b.split()), validate=True)
+        except (ValueError, binascii.Error):
+            raise Fail("Certificato CA non valido.")
+        out.append(ssl.DER_cert_to_PEM_cert(der))
+    text = "".join(out)
+    try:
+        ssl.create_default_context(cadata=text)
+    except (ssl.SSLError, ValueError):
+        raise Fail("Certificato CA non valido.")
+    return text
+
+
+def _ldap_candidate(req, strict_enable):
+    """Configurazione proposta = quella salvata + i campi della richiesta, validata. Restituisce (cfg, segreto, ca_pem, ca_nuova)."""
+    cur = ldap_load()
+    cfg = {k: cur.get(k, "") for k in ("uri", "base_dn", "user_attr", "bind_dn", "group_dn", "emergency_user")}
+    cfg["user_attr"] = cfg["user_attr"] or "uid"
+    if "uri" in req:
+        uri = req["uri"].strip() if isinstance(req["uri"], str) else ""
+        m = LDAP_URI_RE.match(uri)
+        if not m or (m.group(3) and not 1 <= int(m.group(3)) <= 65535):
+            raise Fail("Indirizzo non valido: usa ldaps://host[:porta] oppure ldap://host[:porta] (con StartTLS).")
+        cfg["uri"] = uri
+    for k, label in (("base_dn", "Base DN degli utenti"), ("bind_dn", "DN dell'account di ricerca"), ("group_dn", "DN del gruppo")):
+        if k in req:
+            cfg[k] = _clean_dn(req[k], label)
+    if "user_attr" in req:
+        a = req["user_attr"]
+        if not isinstance(a, str) or not LDAP_ATTR_RE.fullmatch(a.strip()):
+            raise Fail("Attributo del nome utente non valido (esempio: uid).")
+        cfg["user_attr"] = a.strip()
+    if "emergency_user" in req:
+        cfg["emergency_user"] = check_username(req["emergency_user"]) if req["emergency_user"] else ""
+    secret = ldap_secret()
+    if isinstance(req.get("bind_password"), str) and req["bind_password"]:
+        pw = req["bind_password"]
+        if len(pw) > 256 or has_hidden_chars(pw):
+            raise Fail("Password dell'account di ricerca non valida.")
+        secret = pw
+    elif "bind_password" in req and not isinstance(req["bind_password"], str):
+        raise Fail("Password dell'account di ricerca non valida.")
+    ca_new = None
+    ca_pem = ldap_ca()
+    if isinstance(req.get("ca_pem"), str) and req["ca_pem"].strip():
+        ca_new = _clean_ca(req["ca_pem"])
+        ca_pem = ca_new
+    elif "ca_pem" in req and not isinstance(req["ca_pem"], str):
+        raise Fail("Certificato CA non valido.")
+    return cfg, secret, ca_pem, ca_new
+
+
+def op_ldap_test(req):
+    """Prova la configurazione proposta senza salvarla: connessione + TLS, account di ricerca, gruppo e, se indicato, un utente."""
+    cfg, secret, ca_pem, _new = _ldap_candidate(req, False)
+    if not _ldap_cfg_ready(cfg):
+        raise Fail("Compila indirizzo, Base DN, account di ricerca e DN del gruppo.")
+    if not secret:
+        raise Fail("Manca la password dell'account di ricerca.")
+    steps = []
+    tu, tp = req.get("test_user"), req.get("test_password")
+    if not LDAP_GATE.acquire(timeout=3):
+        raise Fail("Troppe prove LDAP in corso, riprova tra qualche secondo.")
+    try:
+        if tu or tp:
+            if not ldap_name_ok(tu) or not isinstance(tp, str) or not tp or len(tp) > MAX_PW or has_hidden_chars(tp):
+                raise Fail("Utente o password di prova non validi.")
+            ok, _c, why = ldap_authenticate(cfg, secret, ca_pem, tu, tp, steps)
+        else:
+            ok = False
+            try:
+                conn = LdapConn(cfg["uri"], ca_pem)
+                try:
+                    steps.append({"step": "Connessione e TLS", "ok": True, "detail": "certificato del server verificato"})
+                    if not conn.bind(cfg["bind_dn"], secret):
+                        steps.append({"step": "Accesso con l'account di ricerca", "ok": False, "detail": "DN o password rifiutati dal server"})
+                    else:
+                        steps.append({"step": "Accesso con l'account di ricerca", "ok": True, "detail": ""})
+                        g = conn.search(cfg["group_dn"], 0, _f_present("objectClass"), ["cn"], size=1)
+                        steps.append({"step": "Gruppo autorizzato", "ok": bool(g),
+                                      "detail": "" if g else "gruppo non trovato (o l'account di ricerca non lo vede)"})
+                        ok = bool(g)
+                finally:
+                    conn.close()
+            except LdapError as exc:
+                steps.append({"step": "Connessione e TLS", "ok": False, "detail": str(exc)})
+    finally:
+        LDAP_GATE.release()
+    audit(req.get("actor", "?"), "ldap_test", "%s: %s" % (cfg["uri"], "ok" if ok else "non riuscito"))
+    return {"ok": ok, "steps": steps}
+
+
+def _atomic_write(path, data, mode, group=True):
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(data)
+        flush(f)
+    if group:
+        try:
+            os.chown(tmp, 0, grp.getgrnam(WEB_USER).gr_gid)
+        except (KeyError, PermissionError):
+            pass
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def op_ldap_set(req):
+    """Salva la configurazione LDAP. Per ATTIVARE l'accesso LDAP serve la prova riuscita di un utente membro del gruppo
+    (altrimenti si rischia di chiudere fuori tutti) e un utente locale di emergenza già esistente."""
+    enabled = req.get("enabled")
+    if not isinstance(enabled, bool):
+        raise Fail("Stato non valido.")
+    cfg, secret, ca_pem, ca_new = _ldap_candidate(req, enabled)
+    was = ldap_enabled()
+    if enabled:
+        if not _ldap_cfg_ready(cfg) or not secret:
+            raise Fail("Per attivare l'accesso LDAP compila tutti i campi, compresa la password dell'account di ricerca.")
+        if not cfg.get("emergency_user"):
+            raise Fail("Scegli l'utente locale di emergenza: resta l'unico utente locale che può accedere.")
+        users = users_load()
+        if cfg["emergency_user"] not in users:
+            raise Fail("L'utente di emergenza deve essere un utente locale esistente (creane uno prima di attivare LDAP).")
+        tu, tp = req.get("test_user"), req.get("test_password")
+        if not ldap_name_ok(tu) or not isinstance(tp, str) or not tp or len(tp) > MAX_PW or has_hidden_chars(tp):
+            raise Fail("Per attivare LDAP indica un utente del gruppo e la sua password: la prova deve riuscire.")
+        if tu.lower() == cfg["emergency_user"].lower():
+            raise Fail("L'utente di prova deve essere un utente LDAP, non quello di emergenza.")
+        if not LDAP_GATE.acquire(timeout=3):
+            raise Fail("Troppe prove LDAP in corso, riprova tra qualche secondo.")
+        try:
+            steps = []
+            ok, _c, why = ldap_authenticate(cfg, secret, ca_pem, tu, tp, steps)
+        finally:
+            LDAP_GATE.release()
+        if not ok:
+            bad = [s for s in steps if not s["ok"]]
+            raise Fail("Prova LDAP non riuscita: %s%s. Nulla è stato salvato." % (bad[-1]["step"] if bad else "errore", (" - " + bad[-1]["detail"]) if bad and bad[-1]["detail"] else ""))
+    if secret and secret != ldap_secret():
+        _atomic_write(LDAP_SECRET, secret + "\n", 0o600, group=False)
+    if ca_new:
+        _atomic_write(LDAP_CA, ca_new, 0o640)
+    out = dict(cfg)
+    out["enabled"] = enabled
+    _atomic_write(LDAP_FILE, json.dumps(out, indent=2) + "\n", 0o640)
+    ldap_members_cache.update(t=0, data=None, key=None)
+    audit(req.get("actor", "?"), "ldap_set", "%s uri=%s gruppo=%s emergenza=%s" % ("ATTIVO" if enabled else "spento", cfg["uri"], cfg["group_dn"], cfg["emergency_user"]))
+    res = _ldap_public(out)
+    res["changed_login"] = bool(enabled) != bool(was)
+    return res
+
+
+def op_ldap_members(req):
+    """Membri del gruppo autorizzato (sola lettura) + ultimo accesso visto per ciascun utente."""
+    cfg = ldap_load()
+    if cfg.get("enabled") is not True or not _ldap_cfg_ready(cfg):
+        raise Fail("L'accesso LDAP non è attivo.")
+    now = time.time()
+    key = (cfg.get("uri"), cfg.get("group_dn"))
+    members = None
+    if ldap_members_cache["data"] is not None and ldap_members_cache["key"] == key and now - ldap_members_cache["t"] < 30:
+        members = ldap_members_cache["data"]
+    else:
+        members = []
+        error = ""
+        if LDAP_GATE.acquire(timeout=3):
+            try:
+                conn = LdapConn(cfg["uri"], ldap_ca())
+                try:
+                    if conn.bind(cfg["bind_dn"], ldap_secret()):
+                        ents = conn.search(cfg["group_dn"], 0, _f_present("objectClass"), ["member", "uniqueMember"], size=1)
+                        attr = (cfg.get("user_attr") or "uid").lower()
+                        for _dn, at in ents:
+                            for dn in at.get("member", []) + at.get("uniquemember", []):
+                                first = re.split(r"(?<!\\),", dn, maxsplit=1)[0]
+                                k, _, v = first.partition("=")
+                                if k.strip().lower() == attr and ldap_name_ok(v.strip()):
+                                    members.append(v.strip())
+                    else:
+                        error = "account di ricerca rifiutato"
+                finally:
+                    conn.close()
+            except LdapError as exc:
+                error = str(exc)
+            finally:
+                LDAP_GATE.release()
+        else:
+            error = "troppe richieste LDAP"
+        members = sorted(set(members), key=str.lower)[:500]
+        if error:
+            return {"members": [], "error": error, "seen": {}}
+        ldap_members_cache.update(t=now, data=members, key=key)
+    try:
+        with open(LDAP_SEEN, encoding="utf-8") as f:
+            seen = json.load(f)
+        seen = {k: v for k, v in seen.items() if isinstance(k, str) and isinstance(v, int)} if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    return {"members": members, "seen": seen, "emergency_user": cfg.get("emergency_user", ""), "error": ""}
+
+
+# ---------------------------- copie e registro fuori dal server ----------------------------
+import queue
+
+OFFSITE_DEFAULT = {"copy_enabled": False, "copy_dir": "", "copy_keep": 30,
+                   "syslog_enabled": False, "syslog_host": "", "syslog_port": 514, "syslog_proto": "udp"}
+OFFSITE_DENY = ("/etc", "/proc", "/sys", "/dev", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/run", "/root", "/home",
+                "/var/lib", "/var/log", "/var/backups", "/tmp", "/var/tmp")
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?$|^[0-9A-Fa-f:]{2,45}$")
+_off_lock = threading.Lock()
+_off_cache = {"mtime": None, "size": None, "cfg": dict(OFFSITE_DEFAULT)}
+off_status = {"copy": {"ok_at": 0, "name": "", "error": "", "try_at": 0, "kept": 0},
+              "syslog": {"ok_at": 0, "error": "", "sent": 0, "dropped": 0}}
+
+
+def offsite_load():
+    """Legge offsite.json (root 0644, senza segreti). File assente o rovinato = tutto spento."""
+    try:
+        st = os.stat(OFFSITE_FILE)
+    except OSError:
+        return dict(OFFSITE_DEFAULT)
+    with _off_lock:
+        if _off_cache["mtime"] == st.st_mtime_ns and _off_cache["size"] == st.st_size:
+            return dict(_off_cache["cfg"])
+        cfg = dict(OFFSITE_DEFAULT)
+        try:
+            with open(OFFSITE_FILE, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for k, dv in OFFSITE_DEFAULT.items():
+                    if k in raw and type(raw[k]) is type(dv):
+                        cfg[k] = raw[k]
+        except (OSError, ValueError):
+            pass
+        _off_cache.update(mtime=st.st_mtime_ns, size=st.st_size, cfg=cfg)
+        return dict(cfg)
+
+
+def offsite_dir_problem(path):
+    """None se la cartella e' utilizzabile per le copie, altrimenti il motivo (in italiano)."""
+    if not isinstance(path, str) or not path or len(path) > 400 or has_hidden_chars(path):
+        return "Percorso non valido."
+    if not path.startswith("/") or os.path.normpath(path) != path.rstrip("/") and path != "/":
+        return "Indica un percorso assoluto e pulito (senza «..» né doppie barre), per esempio /mnt/nas/config/wgdash."
+    real = os.path.realpath(path)
+    if real == "/" or any(real == d or real.startswith(d + "/") for d in OFFSITE_DENY):
+        if not (OFFSITE_NOMOUNT and real.startswith("/tmp/")):
+            return "Cartella non ammessa: scegli una cartella del NAS montato (per esempio sotto /mnt)."
+    for d in (os.path.dirname(CONF), BACKUP_DIR, os.path.dirname(SETTINGS_FILE)):
+        rd = os.path.realpath(d)
+        if real == rd or real.startswith(rd + "/"):
+            return "La cartella non può stare dentro le cartelle di wgdash o di WireGuard: serve una destinazione esterna."
+    if not os.path.isdir(real):
+        return "La cartella non esiste. Controlla che il NAS sia montato e che il percorso sia giusto."
+    if not OFFSITE_NOMOUNT:
+        cur, mounted = real, False
+        while cur != "/":
+            if os.path.ismount(cur):
+                mounted = True
+                break
+            cur = os.path.dirname(cur)
+        if not mounted:
+            return "La cartella non si trova su un montaggio di rete: se il NAS non è montato le copie finirebbero sul disco locale. Monta il NAS (NFS/SMB) e riprova."
+    return None
+
+
+_nas_wait = {"thread": None}
+
+
+def _with_timeout(fn, seconds=10, nas=True):
+    """Esegue fn in un thread: un NAS che non risponde non deve bloccare l'helper. Finche' il tentativo di prima e' ancora
+    fermo sul NAS non se ne avvia un altro, altrimenti con il NAS spento per giorni i thread si accumulerebbero."""
+    box = {}
+    before = _nas_wait["thread"]
+    if nas and before is not None:
+        before.join(seconds)
+    if nas and before is not None and before.is_alive():
+        raise Fail("Il NAS non risponde (montaggio bloccato?): aspetto che si liberi il tentativo di prima.")
+
+    def run():
+        try:
+            box["v"] = fn()
+        except Fail as exc:
+            box["e"] = str(exc)
+        except OSError as exc:
+            box["e"] = "Errore di scrittura: %s" % (exc.strerror or exc.__class__.__name__)
+        except Exception as exc:  # noqa: BLE001
+            box["e"] = "Errore: %s" % exc.__class__.__name__
+
+    t = threading.Thread(target=run, daemon=True)
+    if nas:
+        _nas_wait["thread"] = t
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise Fail("Il NAS non risponde entro %d secondi (montaggio bloccato?)." % seconds)
+    if "e" in box:
+        raise Fail(box["e"])
+    return box.get("v")
+
+
+def _host_tag():
+    return re.sub(r"[^A-Za-z0-9.\-]", "", socket.gethostname())[:40] or "server"
+
+
+def _copy_names(real):
+    pre = "wg0.conf.%s." % _host_tag()
+    rx = re.compile(re.escape(pre) + r"\d{8}-\d{6}(\.\d+)?$")
+    return sorted(f for f in os.listdir(real) if rx.fullmatch(f)), pre
+
+
+_last_copied = {"sha": None}
+
+
+def offsite_copy(cfg, force=False):
+    """Copia wg0.conf nella cartella esterna se e' cambiato rispetto all'ultima copia. Ritorna il nome del file o None."""
+    problem = offsite_dir_problem(cfg["copy_dir"])
+    if problem:
+        raise Fail(problem)
+    real = os.path.realpath(cfg["copy_dir"])
+    with open(CONF, "rb") as f:
+        data = f.read(4 << 20)
+    sha = hashlib.sha256(data).hexdigest()
+    if not force and sha == _last_copied["sha"]:
+        return None
+    names, pre = _copy_names(real)
+    if not force and names:
+        try:
+            with open(os.path.join(real, names[-1]), "rb") as f:
+                if hashlib.sha256(f.read(4 << 20)).hexdigest() == sha:
+                    _last_copied["sha"] = sha
+                    return None
+        except OSError:
+            pass
+    dest = os.path.join(real, pre + time.strftime("%Y%m%d-%H%M%S"))
+    n = 0
+    while os.path.exists(dest + ("" if n == 0 else ".%d" % n)):
+        n += 1
+    dest += "" if n == 0 else ".%d" % n
+    tmp = os.path.join(real, ".wgdash-tmp-%d" % os.getpid())
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass                                           # alcuni NAS (root squash / SMB) non permettono chmod
+    os.replace(tmp, dest)
+    _last_copied["sha"] = sha
+    names, _ = _copy_names(real)
+    keep = max(5, min(365, int(cfg["copy_keep"])))
+    for old in names[:-keep]:
+        try:
+            os.remove(os.path.join(real, old))
+        except OSError:
+            break
+    off_status["copy"]["kept"] = min(len(names), keep)
+    return os.path.basename(dest)
+
+
+def offsite_loop():
+    """Ogni 20 s: se la copia e' attiva e wg0.conf e' cambiato, lo copia. Dopo un errore riprova dopo 2 minuti."""
+    wait = 0
+    while True:
+        time.sleep(5)
+        wait -= 5
+        if wait > 0:
+            continue
+        wait = 15
+        cfg = offsite_load()
+        if not cfg["copy_enabled"]:
+            continue
+        st = off_status["copy"]
+        try:
+            name = _with_timeout(lambda: offsite_copy(cfg), 15)
+            st["try_at"] = int(time.time())
+            if name:
+                st.update(ok_at=int(time.time()), name=name, error="")
+                audit("sistema", "offsite_copy", "copia di wg0.conf: %s" % name)
+            elif not st["ok_at"] or st["error"]:
+                st.update(ok_at=int(time.time()), error="")        # nulla di nuovo, ma la cartella e' raggiungibile (di nuovo)
+        except Fail as exc:
+            if st["error"] != str(exc):
+                audit("sistema", "offsite_copy", "COPIA FALLITA: %s" % clean_line(exc))
+            st.update(error=str(exc), try_at=int(time.time()))
+            wait = 120
+
+
+# --- syslog ---
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_sl_q = queue.Queue(maxsize=500)
+_sl_state = {"sock": None, "key": None, "addr": None, "addr_t": 0, "down_until": 0}
+
+
+def syslog_line(actor, action, detail):
+    bad = "fail" in action.lower() or "FALLIT" in detail.upper() or action in ("login_fail", "confirm_fail")
+    pri = 16 * 8 + (4 if bad else 6)                   # local0, warning o informational
+    t = time.localtime()
+    ts = "%s %2d %02d:%02d:%02d" % (_MONTHS[t.tm_mon - 1], t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec)
+    msg = "<%d>%s %s wgdash: utente=%s azione=%s %s" % (pri, ts, _host_tag(), clean_line(actor)[:64], clean_line(action)[:32], clean_line(detail))
+    return msg.encode("utf-8", "replace")[:1000]
+
+
+def syslog_enqueue(actor, action, detail):
+    cfg = offsite_load()
+    if not cfg["syslog_enabled"] or not cfg["syslog_host"]:
+        return
+    try:
+        _sl_q.put_nowait(syslog_line(actor, action, detail))
+    except queue.Full:
+        off_status["syslog"]["dropped"] += 1
+
+
+def _sl_close():
+    if _sl_state["sock"] is not None:
+        try:
+            _sl_state["sock"].close()
+        except OSError:
+            pass
+    _sl_state.update(sock=None, key=None)
+
+
+def _sl_open(cfg):
+    key = (cfg["syslog_host"], cfg["syslog_port"], cfg["syslog_proto"])
+    if _sl_state["sock"] is not None and _sl_state["key"] == key:
+        return _sl_state["sock"]
+    _sl_close()
+    socktype = socket.SOCK_DGRAM if cfg["syslog_proto"] == "udp" else socket.SOCK_STREAM
+    infos = socket.getaddrinfo(cfg["syslog_host"], cfg["syslog_port"], 0, socktype)
+    last = None
+    for fam, st, proto, _cn, addr in infos[:4]:
+        sk = socket.socket(fam, st, proto)
+        sk.settimeout(3)
+        try:
+            sk.connect(addr)                           # anche per UDP: un errore di rete (host irraggiungibile) emerge subito
+            _sl_state.update(sock=sk, key=key)
+            return sk
+        except OSError as exc:
+            last = exc
+            sk.close()
+    raise last or OSError("nessun indirizzo")
+
+
+def syslog_send(cfg, payload):
+    sk = _sl_open(cfg)
+    try:
+        sk.send(payload + (b"\n" if cfg["syslog_proto"] == "tcp" else b""))
+    except OSError:
+        _sl_close()
+        raise
+
+
+def syslog_loop():
+    while True:
+        payload = _sl_q.get()
+        cfg = offsite_load()
+        st = off_status["syslog"]
+        if not cfg["syslog_enabled"] or not cfg["syslog_host"]:
+            _sl_close()
+            continue
+        if time.time() < _sl_state["down_until"]:
+            st["dropped"] += 1
+            continue
+        try:
+            syslog_send(cfg, payload)
+            st.update(ok_at=int(time.time()), error="")
+            st["sent"] += 1
+        except OSError as exc:
+            st["error"] = "Invio non riuscito: %s" % (exc.strerror or exc.__class__.__name__)
+            st["dropped"] += 1
+            _sl_state["down_until"] = time.time() + 10
+
+
+_SL_FIELDS = ("syslog_host", "syslog_port", "syslog_proto")
+
+
+def _offsite_candidate(req):
+    cur = offsite_load()
+    new = dict(cur)
+    for k in ("copy_enabled", "syslog_enabled"):
+        if k in req:
+            if not isinstance(req[k], bool):
+                raise Fail("Valore non valido.")
+            new[k] = req[k]
+    if "copy_dir" in req:
+        d = req["copy_dir"]
+        if not isinstance(d, str):
+            raise Fail("Percorso non valido.")
+        new["copy_dir"] = d.strip()
+    if "copy_keep" in req:
+        k = req["copy_keep"]
+        if type(k) is not int or not 5 <= k <= 365:
+            raise Fail("Le copie da conservare devono essere tra 5 e 365.")
+        new["copy_keep"] = k
+    if "syslog_host" in req:
+        h = req["syslog_host"]
+        if not isinstance(h, str) or (h.strip() and not HOST_RE.match(h.strip())):
+            raise Fail("Indirizzo del server syslog non valido: usa un nome o un indirizzo IP.")
+        new["syslog_host"] = h.strip()
+    if "syslog_port" in req:
+        pt = req["syslog_port"]
+        if type(pt) is not int or not 1 <= pt <= 65535:
+            raise Fail("Porta syslog non valida (1-65535).")
+        new["syslog_port"] = pt
+    if "syslog_proto" in req:
+        if req["syslog_proto"] not in ("udp", "tcp"):
+            raise Fail("Protocollo syslog non valido.")
+        new["syslog_proto"] = req["syslog_proto"]
+    if new["copy_enabled"] and not new["copy_dir"]:
+        raise Fail("Per attivare le copie indica la cartella di destinazione sul NAS.")
+    if new["syslog_enabled"] and not new["syslog_host"]:
+        raise Fail("Per attivare l'invio del registro indica il server syslog.")
+    return new
+
+
+def op_offsite_get(req):
+    cfg = offsite_load()
+    return {"config": cfg, "status": {k: dict(v) for k, v in off_status.items()}, "host": _host_tag(), "now": int(time.time())}
+
+
+def op_offsite_set(req):
+    new = _offsite_candidate(req)
+    cur = offsite_load()
+    if new["copy_enabled"]:
+        _with_timeout(lambda: _raise_if(offsite_dir_problem(new["copy_dir"])), 8)
+    _atomic_write(OFFSITE_FILE, json.dumps(new, indent=2) + "\n", 0o644, group=False)
+    _last_copied["sha"] = None
+    _sl_close()
+    if new["copy_enabled"] and (not cur["copy_enabled"] or cur["copy_dir"] != new["copy_dir"]):
+        off_status["copy"].update(error="", ok_at=0)
+    audit(req.get("actor", "?"), "offsite_set", "copie=%s cartella=%s conserva=%d syslog=%s %s:%d/%s" % (
+        "SI" if new["copy_enabled"] else "no", new["copy_dir"] or "-", new["copy_keep"],
+        "SI" if new["syslog_enabled"] else "no", new["syslog_host"] or "-", new["syslog_port"], new["syslog_proto"]))
+    return op_offsite_get(req)
+
+
+def _raise_if(problem):
+    if problem:
+        raise Fail(problem)
+
+
+def op_offsite_test(req):
+    """Prova senza salvare: 'copy' scrive e cancella un file nella cartella; 'syslog' manda un messaggio di prova."""
+    what = req.get("what")
+    new = _offsite_candidate(req)
+    steps = []
+    if what == "copy":
+        def probe():
+            _raise_if(offsite_dir_problem(new["copy_dir"]))
+            real = os.path.realpath(new["copy_dir"])
+            tmp = os.path.join(real, ".wgdash-prova-%d" % os.getpid())
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(b"prova\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.remove(tmp)
+        try:
+            _with_timeout(probe, 10)
+            steps.append({"step": "Cartella raggiungibile e scrivibile", "ok": True, "detail": new["copy_dir"]})
+        except Fail as exc:
+            steps.append({"step": "Cartella di destinazione", "ok": False, "detail": str(exc)})
+    elif what == "syslog":
+        if not new["syslog_host"]:
+            raise Fail("Indica il server syslog.")
+        cfg = dict(new, syslog_enabled=True)
+        msg = syslog_line(req.get("actor", "?"), "offsite_test", "messaggio di prova dalla dashboard")
+        probe_state = dict(_sl_state)
+        try:
+            def go():
+                _sl_close()
+                try:
+                    syslog_send(cfg, msg)
+                finally:
+                    _sl_close()
+            _with_timeout(go, 8, nas=False)
+            extra = " (con UDP non c'e' conferma di ricezione: controlla sul server syslog)" if cfg["syslog_proto"] == "udp" else ""
+            steps.append({"step": "Messaggio inviato", "ok": True, "detail": "%s:%d/%s%s" % (cfg["syslog_host"], cfg["syslog_port"], cfg["syslog_proto"], extra)})
+        except Fail as exc:
+            steps.append({"step": "Invio al server syslog", "ok": False, "detail": str(exc)})
+        _ = probe_state
+    else:
+        raise Fail("Prova non valida.")
+    return {"ok": all(s["ok"] for s in steps), "steps": steps}
+
+
+def op_offsite_copy_now(req):
+    cfg = offsite_load()
+    if not cfg["copy_dir"]:
+        raise Fail("Prima indica e salva la cartella di destinazione.")
+    name = _with_timeout(lambda: offsite_copy(cfg, force=True), 15)
+    off_status["copy"].update(ok_at=int(time.time()), name=name or "", error="", try_at=int(time.time()))
+    audit(req.get("actor", "?"), "offsite_copy", "copia manuale di wg0.conf: %s" % name)
+    return {"ok": True, "name": name}
+
+
+
+# ---------------------------- 8.5.2: token di sola lettura per altri programmi ----------------------------
+# Un solo token, pensato per un programma di monitoraggio (per esempio sondanet) che vuole i NOMI dei dispositivi VPN.
+# Sul server resta solo l'impronta SHA-256 (readtoken.json, root:gruppo della dashboard 0640); il token si vede una
+# volta sola, quando lo crei. Il token apre soltanto GET /api/v1/peer-names: nome, IP e "sospeso" di ogni peer.
+import secrets
+
+READTOKEN_MAX_NETS = 16
+
+
+def readtoken_load():
+    try:
+        with open(READTOKEN_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", raw["sha256"]):
+        return None
+    return raw
+
+
+def _readtoken_nets(value):
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        value = [x for x in re.split(r"[\s,]+", value) if x]
+    if not isinstance(value, list) or len(value) > READTOKEN_MAX_NETS or not all(isinstance(x, str) and len(x) <= 50 for x in value):
+        raise Fail("Indica al massimo %d indirizzi o reti, separati da virgole." % READTOKEN_MAX_NETS)
+    nets = []
+    for part in value:
+        try:
+            net = ipaddress.ip_network(part.strip(), strict=False)
+        except ValueError:
+            raise Fail("Indirizzo o rete non valido: %s" % part.strip()[:50])
+        if net.prefixlen == 0:
+            raise Fail("0.0.0.0/0 vuol dire tutti: lascia il campo vuoto se non vuoi limitare gli indirizzi, oppure indica quello del programma.")
+        if str(net) not in nets:
+            nets.append(str(net))
+    return nets
+
+
+def op_readtoken_get(req):
+    cur = readtoken_load()
+    if not cur:
+        return {"enabled": False}
+    return {"enabled": True, "created": cur.get("created") if isinstance(cur.get("created"), int) else 0,
+            "by": cur.get("by") if isinstance(cur.get("by"), str) else "", "label": cur.get("label") if isinstance(cur.get("label"), str) else "",
+            "allowed": [x for x in cur.get("allowed") or [] if isinstance(x, str)], "hint": cur.get("hint") if isinstance(cur.get("hint"), str) else ""}
+
+
+def op_readtoken_create(req):
+    """Crea (o sostituisce) il token. Il vecchio smette subito di funzionare."""
+    nets = _readtoken_nets(req.get("allowed"))
+    label = req.get("label") if isinstance(req.get("label"), str) else ""
+    label = "".join(ch for ch in label.strip() if ch.isprintable())[:40]
+    token = "wgro_" + secrets.token_urlsafe(32)
+    old = readtoken_load()
+    data = {"sha256": hashlib.sha256(token.encode()).hexdigest(), "created": int(time.time()), "by": str(req.get("actor", "?"))[:64],
+            "label": label, "allowed": nets, "hint": token[:9] + "…"}
+    _atomic_write(READTOKEN_FILE, json.dumps(data, indent=2) + "\n", 0o640, group=True)
+    audit(req.get("actor", "?"), "readtoken_create", "%s per %s, indirizzi ammessi %s" % (
+        "sostituito" if old else "creato", label or "-", ",".join(nets) or "tutti"))
+    return {"token": token, "info": op_readtoken_get(req)}
+
+
+def op_readtoken_revoke(req):
+    if not readtoken_load():
+        raise Fail("Non c'e' nessun token da revocare.")
+    try:
+        os.unlink(READTOKEN_FILE)
+    except FileNotFoundError:
+        pass
+    audit(req.get("actor", "?"), "readtoken_revoke", "token di sola lettura revocato")
+    return {"enabled": False}
+
+
+# ---------------------------- 9.3: temperatura del nodo, letta da Checkmk ----------------------------
+# Una macchina virtuale non vede i sensori del computer su cui gira. Checkmk li legge gia' dai nodi Proxmox e sa anche su quale
+# nodo si trova ogni macchina: qui si chiede a lui, con un utente di automazione che puo' solo leggere. Il segreto resta in un file
+# di root (checkmk.json, 0600) e la dashboard non lo vede mai.
+import http.client
+import ssl
+from urllib.parse import urlsplit
+
+CHECKMK_EVERY = float(os.environ.get("WGDASH_CHECKMK_EVERY", "60"))     # secondi tra due letture (cambia solo nei test)
+CHECKMK_MAX = 4 * 1024 * 1024
+CHECKMK_VM = "Proxmox VE VM Info"           # servizio creato dal programma di Checkmk per Proxmox: dice il nodo della macchina
+PERF_RE = re.compile(r"(?:'([^'=]+)'|([^'=\s]+))=(-?\d+(?:\.\d+)?)[^\s;]*(?:;([^\s;]*))?(?:;([^\s;]*))?")
+checkmk_live = {"state": "off", "error": "", "reading": None}
+checkmk_wake = threading.Event()
+
+
+def checkmk_load():
+    try:
+        with open(CHECKMK_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("url", "user", "secret")) or not raw["url"]:
+        return None
+    return {"url": raw["url"], "user": raw["user"], "secret": raw["secret"], "host": raw.get("host") if isinstance(raw.get("host"), str) else ""}
+
+
+def checkmk_clean(req):
+    """I valori della pagina, controllati. Un campo segreto vuoto vuol dire: tieni quello salvato, ma solo per lo stesso indirizzo."""
+    def text(k, top):
+        v = req.get(k, "")
+        if not isinstance(v, str) or len(v) > top or has_hidden_chars(v):
+            raise Fail("Valore non valido.")
+        return v.strip()
+    url, user, secret, host = text("url", 300), text("user", 64), text("secret", 200), text("host", 120)
+    m = re.fullmatch(r"(https?)://([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:]{2,45}\])(?::([0-9]{1,5}))?/([A-Za-z_][A-Za-z0-9_]{0,15})(?:/.*)?", url, re.I)
+    if not m or (m.group(3) and not 1 <= int(m.group(3)) <= 65535):
+        raise Fail("Indirizzo di Checkmk non valido: serve anche il nome del sito, per esempio http://192.168.1.30/monitoring")
+    url = m.group(1).lower() + "://" + m.group(2).lower() + (":" + str(int(m.group(3))) if m.group(3) else "") + "/" + m.group(4)
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", user):
+        raise Fail("Indica l'utente di automazione di Checkmk.")
+    old = checkmk_load()
+    if not secret and old and old["url"] == url and old["user"] == user:
+        secret = old["secret"]
+    if not secret or not secret.isascii() or " " in secret:
+        raise Fail("Indica il segreto dell'utente di automazione di Checkmk.")
+    if host and not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", host):
+        raise Fail("Nome dell'host in Checkmk non valido.")
+    return {"url": url, "user": user, "secret": secret, "host": host}
+
+
+def checkmk_ask(cfg):
+    """Tutti i servizi che servono, in una sola domanda: temperature e nodo di ogni macchina virtuale."""
+    u = urlsplit(cfg["url"])
+    body = json.dumps({"columns": ["host_name", "description", "plugin_output", "perf_data", "last_check", "staleness"],
+                       "query": {"op": "or", "expr": [{"op": "=", "left": "description", "right": CHECKMK_VM},
+                                                      {"op": "~~", "left": "description", "right": "temp"}]}}).encode()
+    kind = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    extra = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
+    conn = kind(u.hostname, u.port, timeout=8, **extra)
+    try:
+        conn.request("POST", u.path + "/check_mk/api/1.0/domain-types/service/collections/all", body,
+                     {"Authorization": "Bearer %s %s" % (cfg["user"], cfg["secret"]), "Accept": "application/json", "Content-Type": "application/json"})
+        r = conn.getresponse()
+        data = r.read(CHECKMK_MAX + 1)
+        code = r.status
+    except ssl.SSLError as exc:
+        raise Fail("Il certificato di Checkmk non è riconosciuto da questo server (%s). In rete locale puoi usare l'indirizzo http://" % (getattr(exc, "verify_message", "") or exc.reason or "TLS"))
+    except (socket.timeout, TimeoutError):
+        raise Fail("Checkmk non risponde: controlla l'indirizzo e la regola del firewall tra questo server e Checkmk.")
+    except (OSError, http.client.HTTPException) as exc:
+        raise Fail("Non riesco a collegarmi a Checkmk: %s" % clean_line(getattr(exc, "strerror", None) or type(exc).__name__)[:120])
+    finally:
+        conn.close()
+    if code in (401, 403):
+        raise Fail("Checkmk rifiuta l'utente o il segreto.")
+    if code == 404:
+        raise Fail("Checkmk risponde, ma il sito «%s» non c'è: controlla la fine dell'indirizzo." % u.path.strip("/"))
+    if code != 200 or len(data) > CHECKMK_MAX:
+        raise Fail("Checkmk ha risposto con l'errore %d." % code)
+    try:
+        rows = [v["extensions"] for v in json.loads(data)["value"]]
+        text = ("host_name", "description", "plugin_output", "perf_data")
+        # sono testi di un altro programma: nomi e uscite finiscono nella pagina, quindi niente caratteri nascosti
+        return [dict(r, **{k: "".join(" " if has_hidden_chars(ch) else ch for ch in r[k][:4000]) for k in text})
+                for r in rows if isinstance(r, dict) and all(isinstance(r.get(k), str) for k in text)]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Fail("La risposta non è quella di Checkmk: controlla l'indirizzo.")
+
+
+def checkmk_temp(rows, node):
+    """La temperatura del processore di un nodo: solo sensori della CPU, mai dischi, schede o l'aria nella scatola."""
+    best = None
+    for r in rows:
+        if r["host_name"].lower() != node.lower() or r["description"] == CHECKMK_VM:
+            continue
+        name = r["description"].lower()
+        if not re.search(r"cpu|package|pkg|core|tctl|tdie", name) or re.search(r"disk|smart|nvme|ssd|hdd|gpu|pch", name):
+            continue
+        for q, plain, val, _warn, crit in PERF_RE.findall(r["perf_data"]):
+            if (q or plain).lower() not in ("temp", "temperature") or not 0 < float(val) < 130:
+                continue
+            rank = (1 if re.search(r"package|pkg|tctl|tdie", name) else 0, float(val))
+            if best is None or rank > best[0]:
+                top = float(crit) if re.fullmatch(r"\d+(\.\d+)?", crit) and 40 < float(crit) < 130 else 100.0
+                seen = r.get("last_check") if type(r.get("last_check")) in (int, float) else 0
+                fresh = type(r.get("staleness")) in (int, float) and r["staleness"] < 3
+                best = (rank, {"c": float(val), "max": top, "node": r["host_name"], "service": r["description"], "t": int(time.time() if fresh else seen)})
+    return best and best[1]
+
+
+def checkmk_read(cfg):
+    """L'ultima misura, con il nodo su cui gira questo server. Fail con una frase che dice cosa manca."""
+    rows = checkmk_ask(cfg)
+    vms = {}
+    for r in rows:
+        if r["description"] == CHECKMK_VM:
+            m = re.search(r"\bHost: ([A-Za-z0-9_.-]{1,120})", r["plugin_output"])
+            if m:
+                vms[r["host_name"]] = m.group(1)
+    host = cfg["host"] or os.uname().nodename.split(".")[0]
+    name = next((h for h in vms if h.lower() == host.lower()), None)
+    if name is None and not cfg["host"]:
+        name = next((h for h in sorted(vms) if "wireguard" in h.lower()), None)
+    node = vms[name] if name else host
+    got = checkmk_temp(rows, node)
+    if got is None:
+        if name is None and not any(r["host_name"].lower() == host.lower() for r in rows):
+            raise Fail("Checkmk risponde, ma non trovo «%s». Scrivi il nome che questo server ha in Checkmk, scegliendo tra: %s." % (host, ", ".join(sorted(vms)[:20])) if vms else
+                       "Checkmk risponde, ma questo utente non vede né macchine né temperature: controlla il suo ruolo.")
+        raise Fail("Checkmk risponde, ma sul nodo %s non c'è un servizio con la temperatura del processore." % node)
+    return dict(got, vm=name or host)
+
+
+def checkmk_loop():
+    last = None
+    while True:
+        cfg = checkmk_load()
+        if cfg is None:
+            checkmk_live.update(state="off", error="", reading=None)
+        else:
+            try:
+                new = {"state": "ok", "error": "", "reading": checkmk_read(cfg)}
+            except Fail as exc:
+                new = {"state": "error", "error": str(exc)}                 # l'ultima misura buona resta, con la sua ora
+            except Exception as exc:  # noqa: BLE001 - una risposta strana non deve fermare il giro
+                new = {"state": "error", "error": "Lettura da Checkmk non riuscita (%s)." % type(exc).__name__}
+            if checkmk_load() != cfg:                                       # cambiato o tolto mentre si aspettava la risposta
+                continue
+            checkmk_live.update(new)
+            if checkmk_live["error"] != last:
+                last = checkmk_live["error"]
+                print("checkmk: %s" % (last or "temperatura letta"), file=sys.stderr, flush=True)
+        checkmk_wake.wait(CHECKMK_EVERY)
+        checkmk_wake.clear()
+
+
+def op_checkmk_state(req):
+    return dict(checkmk_live)
+
+
+def op_checkmk_get(req):
+    cfg = checkmk_load()
+    return dict(checkmk_live, enabled=bool(cfg), url=cfg["url"] if cfg else "", user=cfg["user"] if cfg else "", host=cfg["host"] if cfg else "",
+                has_secret=bool(cfg), now=int(time.time()))
+
+
+def op_checkmk_set(req):
+    """Salva il collegamento solo se funziona. Indirizzo vuoto = nessun collegamento."""
+    if not str(req.get("url") or "").strip():
+        if checkmk_load() is None:
+            raise Fail("Non c'è nessun collegamento da togliere: scrivi l'indirizzo di Checkmk.")
+        try:
+            os.unlink(CHECKMK_FILE)
+        except FileNotFoundError:
+            pass
+        checkmk_live.update(state="off", error="", reading=None)
+        audit(req.get("actor", "?"), "checkmk_set", "collegamento tolto")
+        return {"enabled": False}
+    cfg = checkmk_clean(req)
+    reading = checkmk_read(cfg)
+    with LOCK:
+        _atomic_write(CHECKMK_FILE, json.dumps(cfg, indent=2) + "\n", 0o600, group=False)
+    checkmk_live.update(state="ok", error="", reading=reading)
+    audit(req.get("actor", "?"), "checkmk_set", "indirizzo=%s utente=%s nodo=%s" % (cfg["url"], cfg["user"], reading["node"]))
+    return {"enabled": True, "reading": reading}
+
+
+OPS = {"wg_state": op_wg_state, "audit_event": op_audit_event, "audit_search": op_audit_search, "ip_plan": op_ip_plan, "vpn_status": op_vpn_status, "vpn_disable": op_vpn_disable, "vpn_enable": op_vpn_enable,
+       "set_client_routes": op_client_routes, "add_peer": op_add, "rename_peer": op_rename, "remove_peer": op_remove, "set_note": op_note,
+       "suspend_peer": op_suspend, "resume_peer": op_resume, "rekey_peer": op_rekey,
+       "get_server": op_get_server, "unlock_server": op_unlock_server, "lock_server": op_lock_server, "set_server": op_set_server, "set_settings": op_set_settings,
+       "rotate_server_key": op_rotate_server, "set_peer_ip": op_set_peer_ip, "rotate_psk": op_rotate_psk, "bulk_peers": op_bulk,
+       "subnet_plan": op_subnet_plan, "set_subnet": op_set_subnet, "user_list": op_user_list, "user_create": op_user_create,
+       "user_password": op_user_password, "user_delete": op_user_delete, "ldap_login": op_ldap_login, "ldap_get": op_ldap_get,
+       "ldap_set": op_ldap_set, "ldap_test": op_ldap_test, "ldap_members": op_ldap_members, "backup_list": op_backup_list, "backup_diff": op_backup_diff,
+       "backup_restore": op_backup_restore, "backup_delete": op_backup_delete, "backup_create": op_backup_create,
+       "offsite_get": op_offsite_get, "offsite_set": op_offsite_set, "offsite_test": op_offsite_test, "offsite_copy_now": op_offsite_copy_now,
+       "readtoken_get": op_readtoken_get, "readtoken_create": op_readtoken_create, "readtoken_revoke": op_readtoken_revoke,
+       "checkmk_state": op_checkmk_state, "checkmk_get": op_checkmk_get, "checkmk_set": op_checkmk_set}
+
+
+def handle(conn, allowed_uids):
+    uid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+    if uid not in allowed_uids:
+        conn.sendall(b'{"ok": false, "error": "non autorizzato"}\n')
+        return
+    buf = b""
+    deadline = time.time() + 5                      # la richiesta deve arrivare intera entro 5 secondi
+    while b"\n" not in buf and len(buf) < 65536:
+        conn.settimeout(max(0.1, deadline - time.time()))
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    try:
+        req = json.loads(buf.split(b"\n", 1)[0])
+        name = req.get("op") if isinstance(req, dict) else None
+        op = OPS.get(name) if isinstance(name, str) else None
+        if op is None:
+            raise Fail("Operazione non consentita.")
+        actor = req.get("actor")
+        req["actor"] = actor if isinstance(actor, str) and re.match(r"^[A-Za-z0-9._-]{1,64}$", actor) else "?"
+        if name in NOLOCK_OPS:
+            resp = {"ok": True, "result": op(req)}
+        else:
+            with LOCK:
+                resp = {"ok": True, "result": op(req)}
+    except Fail as exc:
+        resp = {"ok": False, "error": str(exc)}
+    except (ValueError, KeyError):
+        resp = {"ok": False, "error": "Richiesta non valida."}
+    except Exception as exc:  # noqa: BLE001
+        print("errore interno: %s: %s" % (type(exc).__name__, exc), file=sys.stderr, flush=True)
+        resp = {"ok": False, "error": "Errore interno dell'helper (vedi journalctl -u wgdash-helper)."}
+    conn.sendall(json.dumps(resp).encode() + b"\n")
+
+
+def main():
+    try:
+        web = pwd.getpwnam(WEB_USER)
+        gid = grp.getgrnam(WEB_USER).gr_gid
+    except KeyError:
+        sys.exit("Utente/gruppo '%s' inesistente." % WEB_USER)
+    os.makedirs(os.path.dirname(SOCK), mode=0o755, exist_ok=True)
+    if os.path.exists(SOCK):
+        os.remove(SOCK)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o117)
+    srv.bind(SOCK)
+    os.umask(old)
+    os.chown(SOCK, 0, gid)
+    os.chmod(SOCK, 0o660)
+    srv.listen(64)
+    try:
+        vpn_enforce()
+    except Exception as exc:  # noqa: BLE001
+        print("vpn_enforce: %s" % exc, file=sys.stderr, flush=True)
+    threading.Thread(target=vpn_watcher, daemon=True).start()
+    threading.Thread(target=offsite_loop, daemon=True).start()
+    threading.Thread(target=syslog_loop, daemon=True).start()
+    threading.Thread(target=checkmk_loop, daemon=True).start()
+    print("wgdash-helper pronto su %s (config %s)" % (SOCK, CONF), flush=True)
+    slots = threading.BoundedSemaphore(32)
+
+    def serve(conn):
+        try:
+            handle(conn, {0, web.pw_uid})
+        except Exception as exc:  # noqa: BLE001
+            print("connessione scartata: %s" % exc, file=sys.stderr, flush=True)
+        finally:
+            conn.close()
+            slots.release()
+
+    while True:
+        conn, _ = srv.accept()
+        if not slots.acquire(blocking=False):          # troppe connessioni aperte: scarto questa
+            conn.close()
+            continue
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

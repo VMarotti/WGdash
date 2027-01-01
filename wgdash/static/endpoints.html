@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cronologia endpoint · VPN WireGuard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, vai alla Panoramica"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Cerca o fai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Cerca o fai…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sezioni">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Panoramica</span></a>
+      <a class="nav-link active" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dispositivi</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Mappa</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistiche</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Velocità</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Registro</span></a>
+        <a class="nav-link" href="/settings.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Impostazioni</span></a>
+      </div>
+      <button class="nav-link nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Altro</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connessione…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Cambia tema" title="Cambia tema"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Esci" title="Esci"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-head">
+      <div><h1 id="title">Cronologia endpoint</h1><p class="sub" id="subtitle">in attesa dei dati…</p></div>
+      <a class="btn inline ghost" id="epBack" href="/host.html">Torna al dispositivo</a>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+    <section class="panel">
+      <div class="tablewrap">
+        <table class="table"><thead><tr><th>Quando</th><th>Endpoint</th><th>Posizione</th><th>Rete</th></tr></thead><tbody id="epBody"></tbody></table>
+      </div>
+      <p class="map-note" id="epNote"></p>
+    </section>
+  </main>
+
+  <footer>
+    Cronologia degli indirizzi da cui il dispositivo si è collegato · posizione stimata dall'IP (DB-IP)
+  </footer>
+
+  <script src="/common.js"></script>
+  <script src="/endpoints.js"></script>
+</body>
+</html>

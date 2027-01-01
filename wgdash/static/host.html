@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dispositivo · VPN WireGuard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, vai alla Panoramica"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Cerca o fai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Cerca o fai…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sezioni">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Panoramica</span></a>
+      <a class="nav-link active" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Dispositivi</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Mappa</span></a>
+      <a class="nav-link" href="/server.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistiche</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Velocità</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Registro</span></a>
+        <a class="nav-link" href="/settings.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Impostazioni</span></a>
+      </div>
+      <button class="nav-link nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Altro</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connessione…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Cambia tema" title="Cambia tema"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Esci" title="Esci"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wide">
+    <p class="crumb"><a href="/devices.html">Dispositivi</a><label class="host-pick"><span class="sr">Passa a un altro dispositivo</span><select class="select" id="hostPick"></select></label></p>
+    <div class="banner" id="banner" hidden></div>
+
+    <section class="scene host-scene story" id="story">
+      <div class="hs-obj" id="hObj" aria-hidden="true"><svg id="hSvg" viewBox="0 0 320 300"></svg></div>
+      <div class="hs-info">
+        <div class="hs-head">
+          <div><h1 id="hName">…</h1><p class="sub"><span class="badge" id="hBadge"></span><span class="mono" id="hIp"></span><span id="hLoc"></span><span class="host-note" id="hNote" hidden></span></p></div>
+          <div class="head-actions">
+            <a class="btn inline ghost" id="actSonda" href="#" target="_blank" rel="noopener noreferrer" title="Apre la Ricerca di sondanet già filtrata su questo dispositivo" hidden>Apri Sondanet</a>
+            <button class="btn inline ghost" id="actSuspend" type="button">Sospendi</button>
+            <details class="menu" id="actMenu"><summary class="btn inline">Gestisci</summary><div class="menu-box" id="actBox"></div></details>
+          </div>
+        </div>
+        <h2 id="vTitle">…</h2>
+        <p id="vText"></p>
+        <dl class="nums">
+          <div><dt>Download ora</dt><dd class="down" id="kDown">–</dd></div>
+          <div><dt>Upload ora</dt><dd class="up" id="kUp">–</dd></div>
+          <div><dt>Latenza</dt><dd id="kRtt">–</dd></div>
+          <div><dt>Pacchetti persi</dt><dd id="kLoss">–</dd></div>
+          <div><dt>Ultimo contatto</dt><dd id="kHs">–</dd></div>
+          <div><dt>Collegato nelle 24 h</dt><dd id="kAvail">–</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <div class="subtabs" id="tabs" role="tablist" aria-label="Sezioni della scheda">
+      <button class="subtab" role="tab" type="button" id="t-riepilogo" aria-controls="p-riepilogo">Riepilogo</button>
+      <button class="subtab" role="tab" type="button" id="t-sessioni" aria-controls="p-sessioni">Sessioni</button>
+      <button class="subtab" role="tab" type="button" id="t-qualita" aria-controls="p-qualita">Qualità</button>
+      <button class="subtab" role="tab" type="button" id="t-configurazione" aria-controls="p-configurazione">Configurazione</button>
+    </div>
+
+    <div class="tab" role="tabpanel" id="p-riepilogo" aria-labelledby="t-riepilogo">
+      <section class="scene route" id="route" role="img"></section>
+      <section class="cols same">
+    <div class="panel">
+      <div class="panel-head">
+        <h3>Traffico</h3>
+        <div class="seg" id="rangeSeg" role="group" aria-label="Intervallo">
+          <button type="button" data-r="live">5 minuti</button>
+          <button type="button" data-r="h1">1 ora</button>
+          <button type="button" data-r="h24" class="on">24 ore</button>
+        </div>
+      </div>
+      <div class="legend" id="trLegend"></div>
+      <div class="chart" id="chart"><svg id="chartSvg" role="img" aria-label="Grafico del traffico"></svg><div class="tip" id="tip" hidden></div></div>
+      <dl class="meta two" id="statList"></dl>
+    </div>
+
+    <div class="panel uso" id="usoPanel" hidden>
+      <div class="panel-head">
+        <h3>Cosa usa di più</h3>
+        <div class="seg" id="usoSeg" role="group" aria-label="Periodo">
+          <button type="button" data-d="1" class="on" aria-pressed="true">24 ore</button>
+          <button type="button" data-d="7" aria-pressed="false">7 giorni</button>
+        </div>
+      </div>
+      <div class="uso-one" id="usoPies"></div>
+      <p class="map-note" id="usoNote"></p>
+    </div>
+
+      </section>
+      <section class="cols even same">
+    <div class="panel" id="presPanel">
+      <div class="panel-head"><h3>Presenze</h3><div class="cal-legend" aria-hidden="true">mai <i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> tutto il giorno</div></div>
+      <p class="verdict" id="calText"></p>
+      <div class="cal-wrap" id="calWrap"><svg id="cal" role="img" aria-label="Ore di collegamento, giorno per giorno"></svg></div>
+      <div class="dr-h pres-ses"><h4>Ultime sessioni</h4><a class="dr-side" href="#sessioni">Tutte</a></div>
+      <ul class="ses three" id="sesTop"></ul>
+    </div>
+
+      <div class="panel map-panel">
+        <div class="panel-head">
+          <h3>Da dove si collega</h3>
+          <div class="seg" id="mapMode" role="group" aria-label="Zoom mappa">
+            <button type="button" data-m="world">Mondo</button>
+            <button type="button" data-m="zoom" class="on">Dispositivo</button>
+          </div>
+        </div>
+        <div class="map-wrap" id="mapWrap">
+          <svg id="map" role="img" aria-label="Mappa del mondo con la posizione dell'endpoint"></svg>
+          <div class="map-empty" id="mapEmpty" hidden></div>
+        </div>
+        <p class="map-note" id="mapNote"></p>
+      </div>
+      </section>
+    </div>
+
+    <div class="tab" role="tabpanel" id="p-sessioni" aria-labelledby="t-sessioni" hidden>
+      <section class="panel">
+        <div class="panel-head"><h3>Sessioni</h3><div class="seg-row"><span class="ov-more" id="sesKeep"></span><a class="btn inline ghost sm" id="sesCsv" href="#" download>Scarica CSV</a></div></div>
+        <dl class="nums" id="sesNums"><div><dt>Negli ultimi 30 giorni</dt><dd id="sesN">–</dd></div><div><dt>Tempo collegato</dt><dd id="sesS">–</dd></div><div><dt>Durata media</dt><dd id="sesM">–</dd></div><div><dt>La più lunga</dt><dd id="sesL">–</dd></div></dl>
+        <div class="tablewrap">
+          <table class="table sesT" id="sesTable">
+            <thead><tr><th>Inizio</th><th>Fine</th><th>Durata</th><th>Da dove</th><th>Indirizzo pubblico</th><th class="r">↓ Scaricati</th><th class="r">↑ Inviati</th></tr></thead>
+            <tbody id="sesBody"></tbody>
+          </table>
+        </div>
+        <button class="btn inline ghost sm ses-more" id="sesMore" type="button" hidden>Mostra le altre</button>
+        <p class="map-note">Una sessione finisce dopo 15 minuti senza contatti: WireGuard non ha un vero «esci», e l'ora di fine è quella dell'ultimo contatto. Se il dispositivo cambia rete la sessione continua, e qui sotto trovi ogni indirizzo.</p>
+      </section>
+      <section class="cols even same">
+        <div class="panel">
+        <div class="panel-head"><h3>Ultimi cambi di indirizzo</h3></div>
+        <div class="tablewrap">
+          <table class="table" id="evTable">
+            <thead><tr><th>Quando</th><th>Endpoint</th><th>Posizione</th></tr></thead>
+            <tbody id="evBody"></tbody>
+          </table>
+        </div>
+        <a class="link-more" id="evMore" href="#" hidden>Mostra tutti</a>
+        <p class="map-note">Ogni riga è un cambio di indirizzo del dispositivo, per esempio quando passa da una rete a un'altra. Qui trovi gli ultimi 5.</p>
+        </div>
+        <div class="panel">
+        <div class="panel-head">
+        <h3>Traffico mensile</h3>
+        <div class="seg-row"><select class="select" id="repMonth" aria-label="Mese"></select><a class="btn inline ghost sm" id="repCsv" href="#" download>Scarica CSV</a></div>
+      </div>
+      <dl class="nums"><div><dt>Scaricati</dt><dd class="down" id="repDown">–</dd></div><div><dt>Inviati</dt><dd class="up" id="repUp">–</dd></div><div><dt>Tempo collegato</dt><dd id="repOn">–</dd></div></dl>
+      <p class="map-note">Conteggi giornalieri raccolti dalla dashboard (fuso Europa/Roma), dal giorno in cui è stata aggiornata alla versione con i report.</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab" role="tabpanel" id="p-qualita" aria-labelledby="t-qualita" hidden>
+    <section class="panel" id="qPanel">
+      <div class="panel-head">
+        <h3>Qualità del collegamento</h3>
+        <div class="seg" id="qSeg" role="group" aria-label="Intervallo qualità">
+          <button type="button" data-r="h1" class="on">1 ora</button>
+          <button type="button" data-r="h24">24 ore</button>
+        </div>
+      </div>
+      <p class="verdict" id="qVerdict"></p>
+      <div class="cols even">
+        <div>
+          <div class="legend" id="qLossLg"></div>
+          <div class="chart" id="qLoss"><svg id="qLossSvg" role="img" aria-label="Perdita di pacchetti"></svg><div class="tip" id="qLossTip" hidden></div></div>
+        </div>
+        <div>
+          <div class="legend" id="qRttLg"></div>
+          <div class="chart" id="qRtt"><svg id="qRttSvg" role="img" aria-label="Latenza e jitter"></svg><div class="tip" id="qRttTip" hidden></div></div>
+        </div>
+      </div>
+      <p class="map-note">Misura: 3 ping dal server al dispositivo attraverso il tunnel (ogni 15–120 s, si regola in Impostazioni). Una perdita che compare solo sulla rete mobile e non sul Wi-Fi indica un problema del percorso dell'operatore, non del server.</p>
+    </section>
+
+    <section class="panel" id="prova">
+      <div class="panel-head"><h3>Prove di velocità nella VPN</h3><a class="btn inline ghost sm" href="/speed.html">Vai alla prova</a></div>
+      <div class="sv" id="svBox">
+        <div>
+          <dl class="nums" id="svNums"><div><dt>Scaricamento</dt><dd class="down" id="svDown">–</dd></div><div><dt>Caricamento</dt><dd class="up" id="svUp">–</dd></div><div><dt>Ritardo</dt><dd id="svPing">–</dd></div></dl>
+          <p class="map-note" id="svNote"></p>
+        </div>
+        <div id="svChart"></div>
+      </div>
+    </section>
+
+    </div>
+
+    <div class="tab" role="tabpanel" id="p-configurazione" aria-labelledby="t-configurazione" hidden>
+      <section class="cols even piles">
+        <div class="pile">
+        <div class="panel">
+          <div class="panel-head"><h3>Configurazione</h3></div>
+          <dl class="meta stack" id="connList"></dl>
+        </div>
+        <div class="panel">
+        <div class="panel-head"><h3>Posizione e rete</h3></div>
+        <dl class="meta" id="locList"></dl>
+        <button class="btn inline ghost sm gps-forget" id="gpsForget" type="button" hidden>Dimentica la posizione del telefono</button>
+        </div>
+        </div>
+        <div class="pile">
+        <div class="panel">
+          <div class="panel-head"><h3>Cosa puoi fare</h3></div>
+          <div class="act-list" id="actList"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Posizione dal telefono</h3></div>
+        <div class="gps" id="gpsHow">
+          <p>L'indirizzo IP non dice dove si trova un telefono. L'app gratuita OwnTracks può mandare la posizione a questo server da sola, passando dalla VPN.</p>
+          <ol>
+            <li>Installa OwnTracks sul telefono, da App Store o Play Store, e consenti la posizione «Sempre».</li>
+            <li>Con la VPN attiva inquadra il codice, oppure apri questa pagina dal telefono e tocca <a id="gpsLink" href="#">Configura questo telefono</a>. Conferma l'importazione.</li>
+            <li>Nell'app tocca l'icona di invio: entro pochi secondi la mappa si aggiorna.</li>
+          </ol>
+          <div class="qr-box" id="gpsQr"></div>
+          <p class="map-note">Il codice va bene per tutti i telefoni: ognuno può mandare solo la propria posizione. Si conserva solo l'ultima, che scade dopo 12 ore. A mano: modalità HTTP, indirizzo <span class="mono" id="gpsUrl"></span>.</p>
+        </div>
+        </div>
+        </div>
+      </section>
+    </div>
+
+  </main>
+
+  <dialog class="dlg" id="dlg" aria-labelledby="dlgTitle">
+    <form method="dialog" id="dlgForm" autocomplete="off">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="form-error" id="dlgErr" role="alert" hidden></div>
+      <div class="dlg-actions" id="dlgActions"></div>
+    </form>
+  </dialog>
+
+  <footer>
+    Aggiornamento ogni secondo · storico 24 h salvato su disco · nomi dei luoghi: GeoNames ·
+    geolocalizzazione approssimativa: <a href="https://db-ip.com" rel="noopener noreferrer" target="_blank">IP Geolocation by DB-IP</a>
+  </footer>
+
+  <script src="/common.js"></script>
+  <script src="/chart.js"></script>
+  <script src="/pies.js"></script>
+  <script src="/vendor/nacl.min.js"></script>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="/mutate.js"></script>
+  <script src="/peer-actions.js"></script>
+  <script src="/scene.js"></script>
+  <script src="/host.js"></script>
+</body>
+</html>

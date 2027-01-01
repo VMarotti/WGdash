@@ -1,0 +1,43 @@
+#!/bin/bash
+# wgdash-geoip-update - scarica/aggiorna i database di geolocalizzazione DB-IP Lite
+# (citta' + ASN/provider). Licenza CC BY 4.0: https://db-ip.com
+# Da lanciare come root, a mano o da un timer una volta al mese.
+set -euo pipefail
+
+DIR="${WGDASH_STATE:-/var/lib/wgdash}"
+if id wgdash >/dev/null 2>&1; then
+  install -d -m 750 -o wgdash -g wgdash "$DIR"
+else
+  install -d -m 750 "$DIR"
+fi
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+fetch() {   # $1 = dbip-city-lite | dbip-asn-lite
+  local name="$1" off ym url
+  for off in 0 1 2; do
+    ym="$(date -d "$(date +%Y-%m-01) -${off} month" +%Y-%m)"
+    url="https://download.db-ip.com/free/${name}-${ym}.mmdb.gz"
+    if curl -fsSL --retry 2 --connect-timeout 15 -o "$TMP/$name.gz" "$url"; then
+      gunzip -f "$TMP/$name.gz"
+      if python3 - "$TMP/$name" <<'PY'
+import sys, maxminddb
+r = maxminddb.open_database(sys.argv[1])
+r.get("8.8.8.8")
+PY
+      then
+        install -m 644 "$TMP/$name" "$DIR/$name.mmdb"
+        echo "OK  $name ($ym) -> $DIR/$name.mmdb"
+        return 0
+      fi
+      echo "File $name ($ym) non valido, provo il mese precedente" >&2
+    fi
+  done
+  echo "ERRORE: impossibile scaricare $name" >&2
+  return 1
+}
+
+python3 -c "import maxminddb" 2>/dev/null || { echo "Manca il modulo: apt install -y python3-maxminddb" >&2; exit 1; }
+fetch dbip-city-lite
+fetch dbip-asn-lite || echo "ASN non disponibile: la posizione funziona lo stesso, mancheranno solo i nomi dei provider" >&2
+ls -lh "$DIR"/*.mmdb

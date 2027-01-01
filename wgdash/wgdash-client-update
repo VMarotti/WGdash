@@ -1,0 +1,58 @@
+#!/bin/bash
+# wgdash-client-update - mette a disposizione i client WireGuard sulla pagina di accesso della dashboard.
+#
+#   wgdash-client-update                 scarica da download.wireguard.com l'ultimo client Windows (MSI a 64 bit)
+#   wgdash-client-update FILE [FILE...]  copia file gia' scaricati (.msi .exe .apk .dmg .pkg .deb .zip)
+#   wgdash-client-update --list          elenca cio' che e' pubblicato
+#   wgdash-client-update --remove NOME   toglie un file dalla pubblicazione
+#
+# I file vanno in /var/lib/wgdash/clients (WGDASH_CLIENTS per cambiarla): la dashboard li mostra come link nella
+# pagina di accesso e li serve da questo stesso server. Va lanciato come root.
+set -u
+DIR="${WGDASH_CLIENTS:-/var/lib/wgdash/clients}"
+BASE="https://download.wireguard.com/windows-client/"
+[ "$(id -u)" -eq 0 ] || { echo "Lancialo come root." >&2; exit 2; }
+getent group wgdash >/dev/null || { echo "Gruppo wgdash non trovato: la dashboard e' installata?" >&2; exit 2; }
+
+prep() { install -d -m 750 -o root -g wgdash "$DIR"; }
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] && [[ "${1,,}" =~ \.(msi|exe|apk|dmg|pkg|deb|zip)$ ]]; }
+publish() { # file, nome finale
+  local src="$1" name="$2"
+  valid_name "$name" || { echo "Nome non valido: $name (solo lettere, numeri . _ - ; estensioni msi exe apk dmg pkg deb zip)" >&2; return 1; }
+  [ -f "$src" ] && [ ! -L "$src" ] || { echo "$src non e' un file regolare" >&2; return 1; }
+  local size; size=$(stat -c %s "$src")
+  [ "$size" -gt 100000 ] || { echo "$src e' troppo piccolo ($size byte): download incompleto?" >&2; return 1; }
+  [ "$size" -le 209715200 ] || { echo "$src supera i 200 MB" >&2; return 1; }
+  prep
+  install -m 640 -o root -g wgdash "$src" "$DIR/.tmp.$name" && mv -f "$DIR/.tmp.$name" "$DIR/$name"
+  echo "pubblicato: $name ($(du -h "$DIR/$name" | cut -f1))  sha256 $(sha256sum "$DIR/$name" | cut -d' ' -f1)"
+}
+
+case "${1:-}" in
+  --list) ls -l --time-style=long-iso "$DIR" 2>/dev/null | sed 1d || true; exit 0;;
+  --remove)
+    [ -n "${2:-}" ] && valid_name "$2" && [ -f "$DIR/$2" ] || { echo "File non trovato in $DIR" >&2; exit 1; }
+    rm -f -- "$DIR/$2" && echo "rimosso: $2"; exit 0;;
+  "")
+    command -v curl >/dev/null || { echo "serve curl (apt install curl)" >&2; exit 1; }
+    TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+    echo "Cerco l'ultima versione su $BASE ..."
+    curl -fsS -m 30 "$BASE" -o "$TMP/index.html" || { echo "Impossibile raggiungere download.wireguard.com (firewall?). Scarica l'MSI dal PC e passalo come argomento." >&2; exit 1; }
+    FILE=$(grep -oE 'wireguard-amd64-[0-9]+(\.[0-9]+)+\.msi' "$TMP/index.html" | sort -uV | tail -1)
+    [ -n "$FILE" ] || { echo "Nessun MSI trovato nell'elenco." >&2; exit 1; }
+    echo "Ultima versione: $FILE"
+    curl -fL --proto '=https' --tlsv1.2 -m 300 "$BASE$FILE" -o "$TMP/$FILE" || { echo "Download non riuscito." >&2; exit 1; }
+    # un MSI e' un archivio OLE: controlla la firma del formato
+    [ "$(head -c 8 "$TMP/$FILE" | od -An -tx1 | tr -d ' \n')" = "d0cf11e0a1b11ae1" ] || { echo "Il file scaricato non e' un MSI valido." >&2; exit 1; }
+    if command -v osslsigncode >/dev/null; then
+      if osslsigncode verify -in "$TMP/$FILE" 2>&1 | grep -qi 'WireGuard'; then echo "Firma digitale: firmatario WireGuard verificato."; else echo "ATTENZIONE: firma digitale non verificata (osslsigncode). Controlla il file prima di usarlo." >&2; fi
+    else
+      echo "Nota: osslsigncode non installato, firma digitale non controllata (apt install osslsigncode)."
+    fi
+    publish "$TMP/$FILE" "$FILE" || exit 1
+    # tiene solo l'ultima versione dello stesso client
+    for old in "$DIR"/wireguard-amd64-*.msi; do [ -e "$old" ] && [ "$(basename "$old")" != "$FILE" ] && rm -f -- "$old" && echo "rimossa la vecchia versione: $(basename "$old")"; done
+    ;;
+  *)
+    rc=0; for f in "$@"; do publish "$f" "$(basename "$f")" || rc=1; done; exit $rc;;
+esac

@@ -1,0 +1,155 @@
+#!/bin/bash
+# wgdash-check - controllo di stato di wgdash installato dal pacchetto RPM (SOLA LETTURA: non modifica e non cancella nulla).
+#
+# Sul server:   wgdash-check
+# Controlla servizi, wg0, dashboard, file del pacchetto (rpm -V), permessi, dati e residui delle vecchie installazioni .sh.
+# Esce con codice 0 se non ci sono errori, 1 se ce n'e' almeno uno (avvisi esclusi).
+
+OKC=0; WARNC=0; FAILC=0
+ok()   { OKC=$((OKC+1));     printf '  [ OK ] %s\n' "$*"; }
+warn() { WARNC=$((WARNC+1)); printf '  [WARN] %s\n' "$*"; }
+fail() { FAILC=$((FAILC+1)); printf '  [FAIL] %s\n' "$*"; }
+sec()  { printf '\n== %s ==\n' "$*"; }
+CLEAN=()   # comandi di pulizia suggeriti (non eseguiti)
+
+[ "$(id -u)" -eq 0 ] || { echo "Lancialo come root."; exit 2; }
+
+sec "1. Servizi"
+for u in wgdash-helper wgdash; do
+  if [ "$(systemctl is-active $u 2>/dev/null)" = active ]; then ok "$u attivo"; else fail "$u NON attivo ($(systemctl is-active $u 2>/dev/null))"; fi
+  [ "$(systemctl is-enabled $u 2>/dev/null)" = enabled ] && ok "$u abilitato all'avvio" || warn "$u non abilitato all'avvio (systemctl enable $u)"
+  n=$(systemctl show $u -p NRestarts --value 2>/dev/null); [ "${n:-0}" -gt 0 ] 2>/dev/null && warn "$u riavviato $n volte dall'ultimo avvio"
+done
+if systemctl is-active wg-quick@wg0 >/dev/null 2>&1; then ok "wg-quick@wg0 attivo"; else warn "wg-quick@wg0 non attivo (wg0 e' giu')"; fi
+if wg show wg0 >/dev/null 2>&1; then
+  np=$(wg show wg0 peers | wc -l); ok "wg0 attiva, $np peer, porta $(wg show wg0 listen-port)"
+else warn "wg show wg0 non risponde"; fi
+[ -S /run/wgdash/helper.sock ] && ok "socket helper presente ($(stat -c '%a %U:%G' /run/wgdash/helper.sock))" || fail "socket /run/wgdash/helper.sock mancante"
+
+sec "2. Dashboard raggiungibile"
+ENVS=$(systemctl show wgdash -p Environment --value 2>/dev/null)
+H=$(printf '%s\n' $ENVS | sed -n 's/^WGDASH_HOST=//p' | tail -1); P=$(printf '%s\n' $ENVS | sed -n 's/^WGDASH_PORT=//p' | tail -1)
+H=${H:-127.0.0.1}; P=${P:-8099}
+echo "  indirizzo configurato: $H:$P"
+systemctl cat wgdash 2>/dev/null | grep -q "^Environment=WGDASH_HOST=" && ls /etc/systemd/system/wgdash.service.d/*.conf >/dev/null 2>&1 && ok "indirizzo/porta impostati in un drop-in (non vengono persi con gli aggiornamenti)" || warn "nessun drop-in con WGDASH_HOST: un aggiornamento riporta l'ascolto su 127.0.0.1 (usa: systemctl edit wgdash)"
+if ss -ltn 2>/dev/null | grep -q "$H:$P\b\|0.0.0.0:$P\b"; then ok "in ascolto su $H:$P"; else fail "nessuno in ascolto su $H:$P"; fi
+if command -v curl >/dev/null; then
+  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$H:$P/login.html"); [ "$code" = 200 ] && ok "pagina di login risponde (200)" || fail "login.html risponde $code"
+  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$H:$P/api/state"); [ "$code" = 401 ] && ok "API protette senza sessione (401)" || warn "/api/state senza login risponde $code (atteso 401)"
+  hdr=$(curl -sI -m 5 "http://$H:$P/login.html"); echo "$hdr" | grep -qi 'content-security-policy' && ok "intestazione CSP presente" || warn "CSP assente"
+  echo "$hdr" | grep -qi '^server:.*python' && warn "l'intestazione Server rivela Python"
+fi
+
+sec "3. Pacchetto RPM"
+APP=/usr/share/wgdash
+if rpm -q wgdash >/dev/null 2>&1; then
+  ok "pacchetto $(rpm -q wgdash), programma versione $(cat $APP/VERSION 2>/dev/null)"
+  v=$(rpm -V wgdash 2>/dev/null | grep -v ' c /etc/logrotate.d/')
+  [ -z "$v" ] && ok "tutti i file del pacchetto coincidono (rpm -V)" || { fail "file del pacchetto modificati (rpm -V wgdash):"; echo "$v" | head -10 | sed 's/^/         /'; }
+else fail "il pacchetto wgdash non e' installato (rpm -q wgdash)"; fi
+for f in wgdash.service wgdash-helper.service; do
+  [ -e /etc/systemd/system/$f ] && fail "/etc/systemd/system/$f copre la unit del pacchetto (resto del vecchio installer?): spostala via e lancia systemctl daemon-reload"
+  fp=$(systemctl show ${f%.service} -p FragmentPath --value 2>/dev/null)
+  [ "$fp" = /usr/lib/systemd/system/$f ] && ok "unit $f dal pacchetto" || warn "unit $f caricata da ${fp:-?}"
+done
+for s in /usr/local/sbin/wgdash-*; do [ -e "$s" ] && fail "$s (vecchio installer) viene prima di /usr/sbin nel PATH: rimuovilo"; done
+a=$(rpm -q --qf '%{INSTALLTIME}' wgdash 2>/dev/null)
+s=$(date -d "$(systemctl show wgdash-helper -p ActiveEnterTimestamp --value)" +%s 2>/dev/null)
+[ -n "$s" ] && [ -n "$a" ] && [ "$s" -lt "$a" ] && warn "l'helper e' partito PRIMA dell'installazione del pacchetto: riavvialo (systemctl restart wgdash-helper)"
+s=$(date -d "$(systemctl show wgdash -p ActiveEnterTimestamp --value)" +%s 2>/dev/null)
+[ -n "$s" ] && [ -n "$a" ] && [ "$s" -lt "$a" ] && warn "wgdash e' partito PRIMA dell'installazione del pacchetto: riavvialo (systemctl restart wgdash)"
+
+sec "3b. Client WireGuard pubblicati (pagina di accesso)"
+CD=/var/lib/wgdash/clients
+if [ -d "$CD" ] && [ -n "$(ls -A "$CD" 2>/dev/null)" ]; then
+  for f in "$CD"/*; do [ -f "$f" ] && ok "pubblicato: $(basename "$f") ($(du -h "$f" | cut -f1))"; done
+  [ "$(stat -c '%U:%G %a' "$CD")" = "root:wgdash 750" ] && ok "cartella $CD (750 root:wgdash)" || warn "permessi di $CD: $(stat -c '%U:%G %a' "$CD") (atteso root:wgdash 750)"
+  command -v curl >/dev/null && { n=$(curl -s -m 5 "http://$H:$P/api/public/clients" | grep -o '"name"' | wc -l); [ "$n" -gt 0 ] && ok "la dashboard elenca $n file per il download" || warn "la dashboard non elenca i file (riavvia wgdash?)"; }
+else warn "nessun client pubblicato: esegui wgdash-client-update"; fi
+
+sec "4. Permessi e dati"
+chk() { # percorso, permessi attesi, proprietario:gruppo atteso
+  [ -e "$1" ] || { warn "$1 non esiste"; return; }
+  p=$(stat -c %a "$1"); o=$(stat -c %U:%G "$1")
+  if [ "$p" = "$2" ] && [ "$o" = "$3" ]; then ok "$1 ($p $o)"; else warn "$1 e' $p $o (atteso $2 $3)"; fi
+}
+chk /etc/wireguard/wg0.conf 600 root:root
+chk /etc/wgdash/users.json 640 root:wgdash
+[ -f /etc/wgdash/users.json ] && python3 -c "import json;d=json.load(open('/etc/wgdash/users.json'));print('  utenti dashboard: '+', '.join(sorted(d)))" 2>/dev/null
+if [ -f /etc/wgdash/ldap.json ]; then
+  chk /etc/wgdash/ldap.json 640 root:wgdash
+  if [ -f /etc/wgdash/ldap.secret ]; then chk /etc/wgdash/ldap.secret 600 root:root; else warn "ldap.secret assente (password dell'account di ricerca LDAP non impostata)"; fi
+  if python3 -c "import json,sys;sys.exit(0 if json.load(open('/etc/wgdash/ldap.json')).get('enabled') is True else 1)" 2>/dev/null; then
+    ok "accesso LDAP ATTIVO: $(wgdash-passwd --ldap-status 2>/dev/null | head -1)"
+  else echo "  accesso LDAP spento (utenti locali)"; fi
+fi
+[ -f /etc/wgdash/settings.json ] && ok "settings.json presente" || warn "settings.json assente"
+[ -f /etc/wgdash/settings.json ] && python3 -c "import json;d=json.load(open('/etc/wgdash/settings.json'));print('  disconnessione per inattivita\': %s minuti' % d.get('idle_minutes', 60))" 2>/dev/null
+[ -f /etc/wgdash/peers.json ] && ok "peers.json presente" || warn "peers.json assente"
+[ -f /var/lib/wgdash/history.json ] && ok "storico presente ($(du -h /var/lib/wgdash/history.json | cut -f1))" || warn "storico non presente (si crea al primo salvataggio)"
+if command -v wg-quick >/dev/null && wg-quick strip wg0 >/dev/null 2>&1; then ok "wg0.conf valido (wg-quick strip)"; else fail "wg-quick strip wg0 fallisce: controlla /etc/wireguard/wg0.conf"; fi
+w=$(find /usr/share/wgdash /etc/wgdash /var/lib/wgdash ! -type l -perm -o+w 2>/dev/null | head -3); [ -z "$w" ] && ok "nessun file scrivibile da tutti" || fail "file scrivibili da tutti: $w"
+w=$(find /usr/share/wgdash ! -user root 2>/dev/null | head -3); [ -z "$w" ] && ok "/usr/share/wgdash tutto di root" || warn "file in /usr/share/wgdash non di root: $w"
+
+sec "5. Errori recenti"
+e=$(journalctl -u wgdash -u wgdash-helper --since "$(systemctl show wgdash -p ActiveEnterTimestamp --value 2>/dev/null)" -p err --no-pager -q 2>/dev/null | tail -5)
+[ -z "$e" ] && ok "nessun errore nel journal dall'ultimo avvio" || { warn "errori nel journal (ultimi):"; echo "$e" | sed 's/^/         /'; }
+n=$(journalctl -u wgdash --since '-1h' --no-pager -q 2>/dev/null | grep -ci 'traceback')
+[ "${n:-0}" -eq 0 ] && ok "nessun traceback nell'ultima ora" || fail "$n traceback nell'ultima ora"
+[ -f /var/log/wgdash-audit.log ] && ok "registro audit presente ($(du -h /var/log/wgdash-audit.log | cut -f1))" || warn "registro audit assente"
+[ -f /etc/logrotate.d/wgdash-audit ] && ok "rotazione del registro audit configurata" || warn "logrotate del registro audit mancante"
+
+sec "6. File vecchi o da rimuovere (nessuno viene cancellato)"
+for d in /opt/wgdash /opt/wgdash.old; do [ -d "$d" ] && { warn "$d: resto del vecchio installer .sh (il pacchetto usa /usr/share/wgdash)"; CLEAN+=("rm -rf $d"); }; done
+while read -r f; do warn "residuo in /usr/share/wgdash: $f"; done < <(find /usr/share/wgdash \( -name __pycache__ -o -name '*.orig' -o -name '*.bak' -o -name '*~' -o -name '*.rpmnew' -o -name '*.rpmsave' \) 2>/dev/null | head -5)
+while read -r f; do
+  [ -f "$f" ] && { warn "pacchetto/backup in /root: $f ($(du -h "$f" | cut -f1))"; CLEAN+=("rm -f $f"); }
+done < <(ls -d /root/wgdash*.tar.gz /root/wgdash*.tgz /root/wgdash-split* /root/wgdash*.zip 2>/dev/null | sort -u)
+for d in /root/wgdash* /root/wireguard* ; do [ -d "$d" ] && { warn "cartella in /root: $d"; CLEAN+=("rm -rf $d"); }; done
+n=$(ls /var/backups/wgdash 2>/dev/null | wc -l)
+if [ "$n" -gt 0 ]; then
+  old=$(find /var/backups/wgdash -type f -mtime +30 2>/dev/null | wc -l)
+  warn "/var/backups/wgdash: $n backup di wg0.conf ($(du -sh /var/backups/wgdash | cut -f1)), $old piu' vecchi di 30 giorni - contengono le chiavi private"
+  [ "$old" -gt 0 ] && CLEAN+=("find /var/backups/wgdash -type f -mtime +30 -delete")
+else ok "nessun backup di wg0.conf accumulato"; fi
+for f in /etc/wireguard/*.bak /etc/wireguard/*.old /etc/wireguard/*~ /etc/wireguard/*.orig /etc/wireguard/*.save /etc/wgdash/*.bak /etc/wgdash/*.old /etc/wgdash/*.tmp; do
+  [ -e "$f" ] && { warn "residuo di configurazione: $f"; CLEAN+=("rm -f $f"); }
+done
+for f in /etc/wireguard/*; do case "$f" in /etc/wireguard/wg0.conf) ;; *) [ -e "$f" ] && warn "altro file in /etc/wireguard: $f (chiavi vecchie?)";; esac; done
+while read -r f; do warn "in /tmp: $f"; done < <(ls -d /tmp/wgdash* /tmp/*.tar.gz /var/tmp/wgdash* 2>/dev/null)
+while read -r f; do warn "unit/risorsa extra: $f"; done < <(ls -d /etc/systemd/system/wgdash* /etc/systemd/system/wireguard-ui* 2>/dev/null | grep -v -E 'wgdash(-helper)?\.service\.d$')
+for d in /etc/systemd/system/wgdash.service.d /etc/systemd/system/wgdash-helper.service.d; do [ -d $d ] && echo "  [info] drop-in presenti in $d: $(ls $d | tr '\n' ' ')"; done
+while read -r f; do warn "cronologia comandi: $f (puo' contenere password o chiavi digitate in chiaro)"; CLEAN+=("history -c; : > $f"); done < <(find /root /home -maxdepth 2 -name '.*_history' -size +0 2>/dev/null)
+{ [ -d /var/lib/wireguard-ui ] || [ -d /opt/wireguard-ui ]; } && warn "resti di wireguard-ui trovati (/var/lib o /opt)"
+
+sec "7. Sistema"
+echo "  utenti con shell di login:"; awk -F: '($3==0||$3>=1000)&&$7!~/nologin|false/{print "     "$1" (uid "$3", "$7")"}' /etc/passwd
+ss -ltnp 2>/dev/null | awk 'NR>1{print "     "$4"  "$6}' | head -10 | sed '1i\  porte in ascolto (TCP):'
+if command -v dnf >/dev/null; then u=$(dnf -q check-update 2>/dev/null | grep -cE '^[A-Za-z0-9_.+-]+\.[A-Za-z0-9_]+ '); [ "$u" -eq 0 ] && ok "pacchetti di sistema aggiornati" || warn "$u pacchetti con aggiornamenti disponibili (dnf upgrade)"; fi
+if command -v getenforce >/dev/null && [ "$(getenforce)" = Enforcing ]; then n=$(ausearch -m avc -ts recent 2>/dev/null | grep -c 'wgdash\|python3'); [ "${n:-0}" -eq 0 ] && ok "SELinux Enforcing, nessun blocco recente" || warn "SELinux: $n blocchi recenti (ausearch -m avc -ts recent | audit2why)"; fi
+df -h / | awk 'NR==2{print "  disco /: "$3" usati su "$2" ("$5")"}'
+[ -f /var/run/reboot-required ] && warn "riavvio del sistema richiesto"
+
+sec "8. Container"
+VIRT=$(systemd-detect-virt -c 2>/dev/null || true)
+if [ -n "$VIRT" ] && [ "$VIRT" != none ]; then
+  ok "container: $VIRT"
+  if grep -q '^wireguard ' /proc/modules 2>/dev/null; then ok "modulo wireguard caricato nel kernel (dell'host)"; else warn "modulo wireguard non visibile in /proc/modules (se wg0 e' attiva va bene: potrebbe essere integrato nel kernel)"; fi
+  n=$(journalctl -u wgdash -u wgdash-helper -b --no-pager -q 2>/dev/null | grep -c 'status=226\|NAMESPACE'); [ "${n:-0}" -eq 0 ] && ok "nessun errore di sandbox systemd (226/NAMESPACE)" || fail "il journal riporta errori di sandbox systemd (226/NAMESPACE): controlla le opzioni di sicurezza nelle unit"
+else echo "  non e' un container"; fi
+if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = 1 ]; then ok "inoltro IPv4 attivo"; else warn "inoltro IPv4 (net.ipv4.ip_forward) spento: i peer non escono verso Internet (in un LXC si abilita sull'host)"; fi
+[ "$(. /etc/os-release; echo "${VERSION_ID%%.*}")" = "10" ] && ok "AlmaLinux/RHEL 10" || warn "il sistema non e' AlmaLinux 10: il pacchetto e' per AlmaLinux 10"
+for p in python3 iproute iputils logrotate curl shadow-utils ca-certificates gawk wireguard-tools; do rpm -q "$p" >/dev/null 2>&1 && ok "pacchetto $p" || fail "pacchetto mancante: $p"; done
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' && ok "Python $(python3 -V 2>&1 | cut -d' ' -f2)" || fail "Python < 3.9"
+if systemctl is-active --quiet firewalld 2>/dev/null; then firewall-cmd --query-port="$P/tcp" >/dev/null 2>&1 && ok "firewalld: $P/tcp" || warn "firewalld: porta $P/tcp non aperta"; fi
+if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then
+  r=$(restorecon -nRv /usr/share/wgdash /usr/sbin/wgdash-* /etc/wgdash /var/lib/wgdash 2>/dev/null | head -3)
+  [ -z "$r" ] && ok "contesti SELinux corretti" || warn "contesti SELinux da ripristinare (restorecon -RF /usr/share/wgdash /etc/wgdash /var/lib/wgdash): $r"
+fi
+
+printf '\n==== RIEPILOGO: %d ok, %d avvisi, %d errori ====\n' $OKC $WARNC $FAILC
+if [ ${#CLEAN[@]} -gt 0 ]; then
+  echo; echo "Pulizia suggerita (NON eseguita; controlla ogni riga prima di lanciarla):"
+  printf '  %s\n' "${CLEAN[@]}" | sort -u
+fi
+[ $FAILC -eq 0 ]

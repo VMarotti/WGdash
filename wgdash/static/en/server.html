@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Statistics · WireGuard VPN</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="side">
+    <a class="brand" href="/" aria-label="wgdash, go to the Overview"><img class="logo" src="/logo.svg" alt=""><span>wgdash</span></a>
+    <button class="cmd-btn" id="cmdBtn" type="button" aria-label="Search or do"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-4.6-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Search or do…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" aria-label="Sections">
+      <a class="nav-link" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 12h7l2-3 3 6 2-3h4M3 17h18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Overview</span></a>
+      <a class="nav-link" href="/devices.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10v9H4zM2 19h12M17 9h4v10h-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Devices</span></a>
+      <a class="nav-link" href="/map.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Map</span></a>
+      <a class="nav-link active" href="/server.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Statistics</span></a>
+      <div class="nav-more" id="navMore">
+        <a class="nav-link" href="/speed.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 14l4.5-5M12 14h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Speed</span></a>
+        <a class="nav-link" href="/audit.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Log</span></a>
+        <a class="nav-link" href="/settings.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Settings</span></a>
+      </div>
+      <button class="nav-link nav-more-btn" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="navMore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>More</span></button>
+    </nav>
+    <div class="side-foot">
+      <span class="live" id="live"><i></i><span id="liveText">connecting…</span></span>
+      <span class="user" id="user"></span>
+      <div class="side-btns">
+        <button class="icon-btn" id="theme" type="button" aria-label="Change theme" title="Change theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        <button class="icon-btn" id="logout" type="button" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wide">
+    <div class="page-head">
+      <div><h1 id="title">Server statistics</h1><p class="sub" id="subtitle">waiting for data…</p></div>
+    </div>
+    <div class="banner" id="banner" hidden></div>
+
+    <section class="panel rings" id="rings" aria-label="How the VPN server machine is doing"></section>
+
+    <section class="stats" aria-label="Server summary">
+      <div class="stat"><span class="label">To the devices now</span><span class="value down" id="sOut">–</span></div>
+      <div class="stat"><span class="label">From the devices now</span><span class="value up" id="sIn">–</span></div>
+      <div class="stat"><span class="label">Devices online</span><span class="value" id="sPeers">–</span></div>
+      <div class="stat"><span class="label">Dropped / errors 24 h</span><span class="value" id="sDrops">–</span></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Server traffic</h3>
+        <div class="seg-row">
+          <div class="seg" id="ifSeg" role="group" aria-label="Interface"></div>
+          <div class="seg" id="rangeSeg" role="group" aria-label="Interval">
+            <button type="button" data-r="live" class="on">Live 5 min</button>
+            <button type="button" data-r="h1">1 hour</button>
+            <button type="button" data-r="h24">24 hours</button>
+          </div>
+        </div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="chart" id="chart"><svg id="chartSvg" role="img" aria-label="Server traffic chart"></svg><div class="tip" id="tip" hidden></div></div>
+      <p class="map-note" id="ifNote"></p>
+    </section>
+
+    <div class="sec-head"><h2>How the VPN is used</h2><div class="seg" id="pieSeg" role="group" aria-label="Period"><button type="button" data-d="1" class="on" aria-pressed="true">24 hours</button><button type="button" data-d="7" aria-pressed="false">7 days</button><button type="button" data-d="30" aria-pressed="false">30 days</button></div></div>
+    <div class="pies" id="pies"></div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Monthly traffic of each device</h3>
+        <div class="seg-row">
+          <select class="select" id="monthSel" aria-label="Month"></select>
+          <a class="btn inline ghost sm" id="csvAll" href="/api/traffic.csv" download>Traffic CSV</a>
+          <a class="btn inline ghost sm" href="/api/sessions.csv" download>Sessions CSV</a>
+        </div>
+      </div>
+      <div class="with-pie"><div id="monPie"></div><div class="tablewrap">
+        <table class="table" id="monTable">
+          <thead><tr><th>Device</th><th class="r">↓ Downloaded</th><th class="r">↑ Uploaded</th><th class="r">Total</th><th class="r">Online</th></tr></thead>
+          <tbody id="monBody"></tbody>
+        </table>
+      </div></div>
+      <p class="map-note">Download = from the server to the device. The daily counts start from the day the dashboard was updated to the version with the reports; the CSV uses “;” as separator (it opens directly in Excel).</p>
+    </section>
+    <section class="cols">
+      <div class="panel">
+        <div class="panel-head"><h3>Interfaces</h3></div>
+        <div class="tablewrap">
+          <table class="table" id="ifTable"><thead></thead><tbody></tbody></table>
+        </div>
+        <p class="map-note">The counters restart from zero every time the server reboots. On <span class="mono">wg0</span> the outgoing errors usually grow also when writing to an offline peer with no known endpoint: on their own they do not point to a problem.</p>
+      </div>
+      <div class="col">
+        <div class="panel">
+          <div class="panel-head"><h3>System</h3></div>
+          <dl class="meta" id="sysList"></dl>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Public key of the server</h3><button class="btn inline ghost sm" id="copyKey" type="button">Copy</button></div>
+          <p class="key-big mono" id="srvKey">–</p>
+          <p class="map-note">It is the key that the devices write as <span class="mono">PublicKey</span> in their <span class="mono">[Peer]</span>: you can share it safely. The private one stays only in wg0.conf and is never shown.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    Updated every second · 24 h history saved on disk
+  </footer>
+
+  <script src="/en/common.js"></script>
+  <script src="/en/chart.js"></script>
+  <script src="/en/pies.js"></script>
+  <script src="/en/rings.js"></script>
+  <script src="/en/server.js"></script>
+</body>
+</html>

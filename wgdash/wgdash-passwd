@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""wgdash-passwd - crea/cambia la password di un utente della dashboard (da root).
+
+Uso:   wgdash-passwd <utente>          imposta o cambia la password
+       wgdash-passwd --stdin <utente>  come sopra, ma legge la password dalla prima riga dello standard input
+                                       (per gli script: non resta ne' nella history ne' tra i processi)
+       wgdash-passwd --delete <utente> rimuove l'utente
+       wgdash-passwd --list            elenca gli utenti
+       wgdash-passwd --ldap-status     mostra se l'accesso LDAP e' attivo e qual e' l'utente locale di emergenza
+       wgdash-passwd --ldap-off        SPEGNE l'accesso LDAP (recupero se la directory non e' piu' raggiungibile):
+                                       tornano validi gli utenti locali. Le altre impostazioni LDAP restano.
+
+La password viene chiesta in modo interattivo (non resta nella history) e salvata
+solo come hash scrypt in /etc/wgdash/users.json (root:wgdash, mode 640).
+"""
+import base64
+import getpass
+import re
+import grp
+import hashlib
+import json
+import os
+import secrets
+import sys
+
+USERS = os.environ.get("WGDASH_USERS", "/etc/wgdash/users.json")
+LDAP = os.environ.get("WGDASH_LDAP", "/etc/wgdash/ldap.json")
+MIN_LEN = 12
+MAX_LEN = 256
+
+
+def check_password(user, pw):
+    """Stesse regole dell'helper: lunghezza, niente caratteri di controllo, diversa dal nome utente."""
+    if len(pw) < MIN_LEN:
+        sys.exit("Troppo corta: servono almeno %d caratteri." % MIN_LEN)
+    if len(pw) > MAX_LEN:
+        sys.exit("Troppo lunga: massimo %d caratteri." % MAX_LEN)
+    if any(ord(c) < 32 or ord(c) == 127 or c in "\u2028\u2029" for c in pw):
+        sys.exit("La password contiene caratteri non validi.")
+    if pw.lower() == user.lower():
+        sys.exit("La password non puo' essere uguale al nome utente.")
+
+
+def load():
+    try:
+        with open(USERS, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(users):
+    os.makedirs(os.path.dirname(USERS), exist_ok=True)
+    tmp = USERS + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(users, f, indent=2)
+        f.write("\n")
+    try:
+        os.chown(tmp, 0, grp.getgrnam("wgdash").gr_gid)
+    except KeyError:
+        print("avviso: il gruppo 'wgdash' non esiste ancora; crealo e rilancia il comando")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, USERS)
+
+
+def make_hash(password):
+    n, r, p = 2 ** 14, 8, 1
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=128 * 1024 * 1024)
+    return "scrypt$%d$%d$%d$%s$%s" % (n, r, p, base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+
+
+def ldap_load():
+    try:
+        with open(LDAP, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None             # file rotto
+
+
+def ldap_write(data):
+    tmp = LDAP + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(LDAP), exist_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    try:
+        os.chown(tmp, 0, grp.getgrnam("wgdash").gr_gid)
+    except KeyError:
+        pass
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, LDAP)
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Servono i permessi di root.")
+    args = sys.argv[1:]
+    if args == ["--list"]:
+        for u in sorted(load()):
+            print(u)
+        return
+    if args == ["--ldap-status"]:
+        d = ldap_load()
+        if d is None:
+            print("File LDAP illeggibile o rotto (%s): l'accesso LDAP e' considerato ATTIVO. Usa --ldap-off per ripartire." % LDAP)
+        elif d.get("enabled") is True:
+            print("Accesso LDAP: ATTIVO (server %s, gruppo %s). Utente locale di emergenza: %s" % (d.get("uri"), d.get("group_dn"), d.get("emergency_user") or "(nessuno!)"))
+        else:
+            print("Accesso LDAP: spento (valgono gli utenti locali).")
+        return
+    if args == ["--ldap-off"]:
+        d = ldap_load()
+        if d is None:
+            d = {}
+        d["enabled"] = False
+        ldap_write(d)
+        print("Accesso LDAP spento: tornano validi gli utenti locali. Le sessioni LDAP gia' aperte decadono subito.")
+        return
+    if len(args) == 2 and args[0] == "--delete":
+        d = ldap_load()
+        if d and d.get("enabled") is True and str(d.get("emergency_user", "")).lower() == args[1].lower():
+            sys.exit("E' l'utente locale di emergenza e l'accesso LDAP e' attivo: spegni prima LDAP (--ldap-off) o scegline un altro dalla GUI.")
+        users = load()
+        if users.pop(args[1], None) is None:
+            sys.exit("Utente inesistente.")
+        save(users)
+        print("Utente rimosso. Le sessioni già aperte restano valide fino a scadenza o riavvio: systemctl restart wgdash")
+        return
+    from_stdin = False
+    if len(args) == 2 and args[0] == "--stdin":
+        from_stdin, args = True, args[1:]
+    if len(args) != 1 or args[0].startswith("-"):
+        sys.exit(__doc__)
+    user = args[0]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", user):
+        sys.exit("Nome utente non valido (usa lettere, numeri, - _ . senza accenti, max 64 caratteri).")
+    if from_stdin:
+        p1 = sys.stdin.readline().rstrip("\n")
+        check_password(user, p1)
+    else:
+        p1 = getpass.getpass("Nuova password (min %d caratteri): " % MIN_LEN)
+        check_password(user, p1)
+        if getpass.getpass("Ripeti la password: ") != p1:
+            sys.exit("Le password non coincidono.")
+    users = load()
+    existed = user in users
+    users[user] = make_hash(p1)
+    save(users)
+    print("Password %s per '%s'." % ("aggiornata" if existed else "impostata", user))
+    if existed:
+        print("Le sessioni già aperte restano valide fino a scadenza: per chiuderle subito, systemctl restart wgdash")
+
+
+if __name__ == "__main__":
+    main()

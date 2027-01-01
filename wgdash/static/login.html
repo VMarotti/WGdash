@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accesso · VPN WireGuard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-body">
+  <main class="login">
+    <form class="login-card" id="form" autocomplete="on">
+      <div class="login-art" id="art" aria-hidden="true"><svg></svg><img src="/img/phone.webp?v=890" alt="" width="104" height="104"><img class="logo big" src="/logo.svg" alt=""><img src="/img/server.webp?v=890" alt="" width="104" height="104"></div>
+      <h1>VPN WireGuard</h1>
+      <p class="sub">Accedi per vedere lo stato della VPN</p>
+      <p class="sub small">Se l'accesso LDAP è attivo usa le credenziali della directory aziendale.</p>
+      <p class="form-msg" id="note" role="status"></p>
+
+      <label class="field"><span>Utente</span>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
+      </label>
+      <label class="field"><span>Password</span>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+
+      <div class="form-error" id="err" role="alert" hidden></div>
+      <button class="btn" id="submit" type="submit">Accedi</button>
+    </form>
+    <section class="login-card clients" id="clients" hidden>
+      <h2>Scarica il client WireGuard</h2>
+      <p class="sub">Installa il client sul dispositivo, poi importa il file di configurazione che ti viene consegnato.</p>
+      <ul id="clientList"></ul>
+    </section>
+  </main>
+  <script src="/common.js"></script>
+  <script src="/login.js"></script>
+</body>
+</html>
