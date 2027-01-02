@@ -70,7 +70,7 @@ helper fuzzing) are in [`tests`](tests). Nobody outside the project has audited 
 ### Good to know
 
 - Comments and documentation in the code are in Italian. The English pages are generated from the Italian ones with [`lingua`](lingua).
-- "Sondanet", named in some settings, is a separate network probe by the same author. It is not published and wgdash does not need it.
+- [Sondanet](https://github.com/VMarotti/Sondanet), named in some settings, is a separate network probe by the same author. wgdash does not need it.
 - WireGuard is a registered trademark of Jason A. Donenfeld. This project is not affiliated with or endorsed by the WireGuard project.
 
 ---
@@ -131,7 +131,7 @@ dell'helper) sono in [`tests`](tests). Il codice non è stato verificato da ness
 ### Da sapere
 
 - Le pagine inglesi si generano da quelle italiane con [`lingua`](lingua).
-- "Sondanet", nominata in alcune impostazioni, è una sonda di rete separata dello stesso autore. Non è pubblicata e wgdash funziona senza.
+- [Sondanet](https://github.com/VMarotti/Sondanet), nominata in alcune impostazioni, è una sonda di rete separata dello stesso autore. wgdash funziona anche senza.
 - WireGuard è un marchio registrato di Jason A. Donenfeld. Questo progetto non è affiliato al progetto WireGuard né approvato da esso.
 
 ---
